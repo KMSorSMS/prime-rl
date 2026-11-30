@@ -13,6 +13,7 @@ Multiple output directories can be tracked at once.
 import argparse
 import asyncio
 import hashlib
+import logging
 import math
 import os
 import sys
@@ -32,6 +33,7 @@ from prime_rl.monitors.file.traces.index import summarize_episode
 from prime_rl.monitors.file.traces.live import LiveFolds, live_etag, live_path, live_rows, stage
 from prime_rl.monitors.file.traces.update import STREAM_FIELDS, branch_node_paths, fold_trace_updates
 from prime_rl.utils.config import default_output_dir
+
 from prime_rl.utils.pathing import get_eval_plan_path, get_file_monitor_dir, get_platform_run_path
 from prime_rl.utils.process import set_proc_title
 
@@ -43,6 +45,8 @@ try:
     from fastapi.staticfiles import StaticFiles
 except ModuleNotFoundError as error:  # the dashboard ships as an extra
     raise SystemExit("the dashboard needs the 'dashboard' extra - install with `uv sync --extra dashboard`") from error
+
+logger = logging.getLogger(__name__)
 
 STATIC_DIR = Path(__file__).parent / "static"
 MASTER_LOGS = {"trainer.log", "orchestrator.log", "inference.log", "eval.log"}
@@ -194,9 +198,13 @@ def numbered_dirs(parent: Path, prefix: str) -> list[tuple[int, Path]]:
 
 
 def model_name(config: dict) -> str | None:
-    """`model` is a string on eval configs, a {name} object on rl/sft ones."""
+    """`model` is a string on eval configs, a {name} object on rl/sft ones.
+
+    A Tinker Cookbook recipe config names the model `model_name` and carries no
+    `model` at all."""
     model = config.get("model")
-    return model if isinstance(model, str) else (model or {}).get("name")
+    name = model if isinstance(model, str) else (model or {}).get("name")
+    return name or config.get("model_name")
 
 
 def config_attempt_numbers(run_dir: Path) -> list[int]:
@@ -224,6 +232,50 @@ def resolved_config_dir(run_dir: Path, attempt: str = "latest") -> Path:
     return resolved if resolved.is_dir() else configs
 
 
+def tinker_config(run_dir: Path) -> dict | None:
+    """The recipe config a Tinker Cookbook run leaves at its root, else None.
+
+    A Prime-RL run configures itself under ``configs/``; the Cookbook writes the
+    recipe's config dump to ``config.json`` and has no such directory. That test
+    is also what keeps every Tinker-specific adaptation off native runs."""
+    if (run_dir / "configs").is_dir():
+        return None
+    config = read_json(run_dir / "config.json")
+    if "model_name" in config or "recipe_name" in config:
+        return config
+    return None
+
+
+def env_names(resolved: Path, config: dict, split: str) -> list[str]:
+    """A run's envs for one split: the config's sources, plus the resolved dumps.
+
+    A Tinker Cookbook RL run has neither — its one environment is the
+    ``dataset_builder``'s taskset id (``verifiers-agentenv``)."""
+    sources = (config.get(split) or {}).get("source") or []
+    names = {p.stem for p in (resolved / "envs" / split).glob("*.json")}
+    for source in sources:
+        env = source.get("env") or {}
+        env_id = "+".join(filter(None, (env.get("id"), (env.get("taskset") or {}).get("id"))))
+        names.add(source.get("name") or env_id)
+    if split == "train" and not names:
+        names.add(str((config.get("dataset_builder") or {}).get("vf_env_id") or ""))
+    return sorted(name for name in names if name)
+
+
+def tinker_scope(run_dir: Path) -> str | None:
+    """The ``train/<env>`` scope a Tinker run's metric aliases belong under.
+
+    ``None`` — so nothing is aliased at all — for every run the dashboard did not
+    identify as a Tinker one, which is what keeps native Prime-RL rows untouched.
+    The rule matches the overview's: a single train env names its section after
+    itself, several or none fall back to the aggregate."""
+    config = tinker_config(run_dir)
+    if config is None:
+        return None
+    names = env_names(resolved_config_dir(run_dir), config, "train")
+    return f"train/{names[0]}" if len(names) == 1 else "train/agg"
+
+
 def main_config(run_dir: Path) -> tuple[str, dict]:
     configs = resolved_config_dir(run_dir)
     # Pretraining uses the same trainer as SFT, so the dashboard shows its runs as SFT runs.
@@ -234,6 +286,9 @@ def main_config(run_dir: Path) -> tuple[str, dict]:
         return "rl", read_json(configs / "orchestrator.json") or read_json(configs / "trainer.json")
     if (configs / "eval.json").exists():
         return "eval", read_json(configs / "eval.json")
+    tinker = tinker_config(run_dir)
+    if tinker is not None:
+        return "rl", tinker
     return "other", {}
 
 
@@ -242,8 +297,12 @@ def attempt_numbers(run_dir: Path) -> list[int]:
 
 
 def metrics_file(run_dir: Path) -> Path:
-    """The run's metric stream, as the file monitor dumps it."""
-    return get_file_monitor_dir(run_dir) / "metrics.jsonl"
+    """The run's metric stream, as the file monitor dumps it, or a bare root metrics.jsonl."""
+    path = get_file_monitor_dir(run_dir) / "metrics.jsonl"
+    if path.is_file():
+        return path
+    bare = run_dir / "metrics.jsonl"
+    return bare if bare.is_file() else path
 
 
 def step_numbers(run_dir: Path) -> list[int]:
@@ -291,15 +350,6 @@ def run_meta(run_dir: Path) -> dict:
     run_type, config = main_config(run_dir)
     resolved = resolved_config_dir(run_dir)
 
-    def envs(split: str) -> list[str]:
-        sources = (config.get(split) or {}).get("source") or []
-        names = {p.stem for p in (resolved / "envs" / split).glob("*.json")}
-        for source in sources:
-            env = source.get("env") or {}
-            env_id = "+".join(filter(None, (env.get("id"), (env.get("taskset") or {}).get("id"))))
-            names.add(source.get("name") or env_id)
-        return sorted(name for name in names if name)
-
     steps = step_numbers(run_dir)
     metrics_path = metrics_file(run_dir)
     started = updated = None
@@ -317,7 +367,14 @@ def run_meta(run_dir: Path) -> dict:
     # seconds. The launch itself is the start until a metrics row says otherwise.
     stream = traces_file(run_dir)
     touched = []
-    for path in (run_dir / "logs" / "latest").glob("*.log"):
+    # A Tinker Cookbook run has no logs/latest: its log and its checkpoint index
+    # sit at the root, and both tick far more often than a long episode's trace.
+    liveness = [
+        *(run_dir / "logs" / "latest").glob("*.log"),
+        run_dir / "logs.log",
+        run_dir / "checkpoints.jsonl",
+    ]
+    for path in liveness:
         try:
             touched.append(path.stat().st_mtime)
         except FileNotFoundError:
@@ -330,6 +387,16 @@ def run_meta(run_dir: Path) -> dict:
     # launch, not that row; a training run's first row follows its launch closely.
     if (started is None or run_type == "eval") and resolved.is_dir():
         started = resolved.stat().st_mtime
+    # A Tinker Cookbook run has neither `configs/` nor a `time` in its first
+    # metrics row; its recipe config is written at launch, so its mtime is the start.
+    if started is None:
+        launch = [
+            path.stat().st_mtime
+            for path in (run_dir / "config.json", metrics_path)
+            if path.is_file()
+        ]
+        if launch:
+            started = min(launch)
     # An eval has no step horizon; it is complete when its file monitor finalized, which
     # only a clean exit does: the stream's live chunk is sealed and nothing plain is left.
     finished = run_type == "eval" and stream is not None and stream.is_dir() and not any(stream.glob("*.jsonl"))
@@ -337,6 +404,12 @@ def run_meta(run_dir: Path) -> dict:
     eval_plan = orjson.loads(plan_path.read_bytes()) if plan_path.is_file() else {}
     platform_path = get_platform_run_path(run_dir)
     platform = orjson.loads(platform_path.read_bytes()) if platform_path.is_file() else None
+    created = configs.stat().st_mtime if configs.is_dir() else run_dir.stat().st_mtime
+    # A Tinker Cookbook run keeps its config at the root, and the run dir's own
+    # mtime moves as artifacts land; the config's is the directory's birth order.
+    recipe_config = run_dir / "config.json"
+    if not configs.is_dir() and recipe_config.is_file():
+        created = recipe_config.stat().st_mtime
     return {
         "name": run_dir.name,
         "type": run_type,
@@ -349,13 +422,13 @@ def run_meta(run_dir: Path) -> dict:
         "total_episodes": eval_total_episodes(config),
         "eval_totals": eval_totals(config),
         "max_steps": config.get("max_steps"),
-        "train_envs": envs("train"),
-        "eval_envs": envs("eval"),
+        "train_envs": env_names(resolved, config, "train"),
+        "eval_envs": env_names(resolved, config, "eval"),
         "has_metrics": metrics_path.exists(),
         "last_step": max(steps, default=None),
         "started": started,
         "updated": updated,
-        "created": configs.stat().st_mtime if configs.is_dir() else run_dir.stat().st_mtime,
+        "created": created,
         "mtime": run_dir.stat().st_mtime,
     }
 
@@ -551,9 +624,52 @@ MAX_METRICS_CHUNK = 16 * 1024 * 1024
 so the first charts paint long before a 100MB metrics.jsonl finishes loading."""
 
 
+def _augment_tinker_metric_row(row: dict, scope: str) -> dict:
+    """Alias one Tinker Cookbook metric row into the overview's key names.
+
+    Only ever called for a run `tinker_config()` identified, so a native
+    Prime-RL row cannot be reached. Every alias is a ``setdefault``: the row
+    keeps every key it was logged with, and the metrics tab still lists them.
+
+    Prime-RL splits a batch into "effective" (error-free, trainable) and "all"
+    traces; the cookbook logs one aggregate per env. Reward therefore lands on
+    the "all" panel only, and turns/tokens land on both names so the number the
+    effective panel shows is at least not mislabelled in the metrics tab."""
+    reward = row.get("env/all/reward/total")
+    if isinstance(reward, (int, float)):
+        row.setdefault(f"{scope}/all/agent/reward/mean", reward)
+    turns = row.get("env/all/turns_per_episode")
+    if isinstance(turns, (int, float)):
+        row.setdefault(f"{scope}/effective/num_turns/mean", turns)
+        row.setdefault(f"{scope}/all/num_turns/mean", turns)
+    episodes = row.get("env/all/total_episodes")
+    ob_tokens = row.get("env/all/total_ob_tokens")
+    ac_tokens = row.get("env/all/total_ac_tokens")
+    if all(isinstance(v, (int, float)) for v in (episodes, ob_tokens, ac_tokens)) and episodes:
+        tokens = (ob_tokens + ac_tokens) / episodes
+        row.setdefault(f"{scope}/effective/num_total_tokens/mean", tokens)
+        row.setdefault(f"{scope}/all/num_total_tokens/mean", tokens)
+    grad_norm = row.get("grad_norm")
+    if isinstance(grad_norm, (int, float)):
+        row.setdefault("optim/grad_norm", grad_norm)
+    entropy = row.get("optim/entropy")
+    if isinstance(entropy, (int, float)):
+        row.setdefault("entropy/all/mean", entropy)
+    mismatch_kl = row.get("optim/kl_sample_train_v1")
+    if isinstance(mismatch_kl, (int, float)):
+        row.setdefault("mismatch_kl/all/mean", mismatch_kl)
+        if isinstance(entropy, (int, float)) and entropy > 0:
+            row.setdefault("kl_ent_ratio/mean", mismatch_kl / entropy)
+    step_time = row.get("time/total")
+    if isinstance(step_time, (int, float)):
+        row.setdefault("time/step", step_time)
+    return row
+
+
 @app.get("/api/runs/{run}/metrics")
 def read_metrics(run: str, offset: int = 0) -> dict:
-    path = metrics_file(get_run_dir(run))
+    run_dir = get_run_dir(run)
+    path = metrics_file(run_dir)
     if not path.is_file():
         return {"rows": [], "offset": 0, "size": 0}
     size = path.stat().st_size
@@ -573,6 +689,9 @@ def read_metrics(run: str, offset: int = 0) -> dict:
             rows.append(orjson.loads(line))
         except orjson.JSONDecodeError:
             continue
+    scope = tinker_scope(run_dir)
+    if scope is not None:
+        rows = [_augment_tinker_metric_row(row, scope) for row in rows]
     return {"rows": rows, "offset": offset + consumed, "size": size}
 
 
@@ -1725,8 +1844,19 @@ def get_tokenizer(model: str):
     try:
         from tokenizers import Tokenizer
 
-        tokenizer = Tokenizer.from_pretrained(model)
-    except Exception:
+        # A run may name its tokenizer by a local path: the cookbook passes the
+        # tokenizer directory as the renderer model, and `from_pretrained` only
+        # accepts a Hub repo id (it raises HFValidationError on anything with a
+        # leading "/"). Load the file directly when the string is a path here.
+        path = Path(model)
+        tokenizer_file = path / "tokenizer.json" if path.is_dir() else path
+        if tokenizer_file.is_file():
+            tokenizer = Tokenizer.from_file(str(tokenizer_file))
+        else:
+            tokenizer = Tokenizer.from_pretrained(model)
+    except Exception as error:
+        # Cached below, so this warns once per model rather than per render.
+        logger.warning("no tokenizer for %r: %s", model, error)
         tokenizer = None
     with _lock:
         _tokenizer_cache[model] = tokenizer
