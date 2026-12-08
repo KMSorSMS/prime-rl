@@ -441,7 +441,48 @@ function rowsChartHere() {
 const COMMON_METRICS = ["effective/num_turns/mean", "effective/num_total_tokens/mean", "effective/num_branches/mean"];
 const COMMON_REGEXES = ["effective/[^/]+/is_truncated/mean", "all/[^/]+/is_timeout/mean", "all/[^/]+/has_error/mean"];
 const STABILITY_METRICS = ["optim/grad_norm", "entropy/all/mean", "mismatch_kl/all/mean", "kl_ent_ratio/mean"];
+const MISMATCH_IS_PANELS = [
+  ["is/token_mult_prob_error"],
+  ["is/log_ratio_abs_max", "is/log_ratio_abs_p99"],
+  ["is/ess_ratio"],
+  ["is/kl_k3_over_k2"],
+  ["is/ppl_ratio"],
+  ["is/chi2_token", "is/chi2_seq"],
+  ["is/veto_seq_frac"],
+];
+const POLICY_ENTROPY_PANELS = [
+  ["loss/sum"],
+  ["entropy/fork_top20_mean", "entropy/all/mean", "entropy/base_bot80_mean"],
+  ["entropy/fork_ratio"],
+  ["optim/entropy_cov"],
+  ["optim/clipfrac", "optim/clip_high_frac", "optim/clip_low_frac"],
+  ["optim/seq_clipfrac"],
+  ["optim/sample_nll", "optim/train_nll"],
+];
+const OPTIMIZER_WEIGHT_PANELS = [
+  ["optim/grad_norm", "optim/grad_norm_max", "optim/post_clip_grad_norm"],
+  ["optim/grad_clipped_frac"],
+  ["optim/param_norm"],
+  ["optim/z_loss"],
+  ["optim/logit_max_abs"],
+  ["optim/adam_g2v_ratio", "optim/adam_rms_update", "optim/adam_eps_dom_frac"],
+  ["optim/lora_b_over_a_norm_ratio"],
+  ["optim/lora_effective_rank_util", "optim/lora_stable_rank"],
+];
+const REPRO_GROUP_PANELS = [
+  ["repro/group_unique_response_frac"],
+  ["repro/logprob_exact_match_frac"],
+  ["env/all/by_group/frac_mixed", "env/all/by_group/frac_all_good", "env/all/by_group/frac_all_bad"],
+  ["env/all/ac_tokens_correct_mean", "env/all/ac_tokens_wrong_mean"],
+  ["env/all/len_wrong_over_correct"],
+  ["env/all/frac_truncated", "env/all/repeat_8gram_frac", "env/all/idle_turn_frac"],
+  ["env/all/loss_mask_ratio"],
+];
 const PERFORMANCE_METRICS = ["perf/mfu", "time/step", "time/wait_for_batch", "time/wait_for_policy"];
+const EXTRA_PERFORMANCE_PANELS = [
+  ["perf/tokens_per_sec", "perf/action_tokens_per_sec"],
+  ["time/sampling_straggler_ratio"],
+];
 const SFT_TRAIN_METRICS = ["loss/mean", "loss/perplexity", "val/loss", "val/perplexity", "progress/epoch"];
 // pretraining's validation logs val/<set>/<metric>@<seq_len>: a panel draws one line per set
 const PRETRAIN_VAL_REGEXES = ["val/[^/]+/loss@[^/]+", "val/[^/]+/bpb@[^/]+"];
@@ -462,7 +503,7 @@ const INFERENCE_PANELS = [
   ["dispatcher/inflight/train", "dispatcher/inflight/eval", "concurrency/max_inflight"],
 ];
 
-const TRAINER_KEY_RE = /^(perf|optim|loss|entropy|system|mismatch_kl|kl_ent_ratio|is_masked|masked_|unmasked_|max_vio|routing_|ref_kl|val)[/_]?/;
+const TRAINER_KEY_RE = /^(perf|optim|loss|entropy|system|mismatch_kl|kl_ent_ratio|is_masked|masked_|unmasked_|max_vio|routing_|ref_kl|val|is|adv|repro)[/_]?/;
 const ORCHESTRATOR_KEY_RE = /^(train|batch|staleness|curriculum|eval)\//;
 
 function rowProducer(row, meta) {
@@ -1476,8 +1517,18 @@ function buildSections(meta) {
   if (evalEnvs.length) sections.push(...evalEnvs.map((e) => evalSection(`eval/${e}`, escRe(e), true, e)));
   else sections.push(evalSection("eval", ".*"));
   sections.push({ name: "stability", panels: STABILITY_METRICS.map((m) => ({ metric: m })) });
+  sections.push({ name: "mismatch & IS", panels: MISMATCH_IS_PANELS.map((metrics) => ({ metrics })) });
+  sections.push({ name: "policy & entropy", panels: POLICY_ENTROPY_PANELS.map((metrics) => ({ metrics })) });
+  sections.push({ name: "optimizer & weights", panels: OPTIMIZER_WEIGHT_PANELS.map((metrics) => ({ metrics })) });
+  sections.push({ name: "reproducibility & groups", panels: REPRO_GROUP_PANELS.map((metrics) => ({ metrics })) });
   sections.push({ name: "inference", panels: INFERENCE_PANELS.map((metrics) => ({ metrics })) });
-  sections.push({ name: "performance", panels: PERFORMANCE_METRICS.map((m) => ({ metric: m })) });
+  sections.push({
+    name: "performance",
+    panels: [
+      ...PERFORMANCE_METRICS.map((m) => ({ metric: m })),
+      ...EXTRA_PERFORMANCE_PANELS.map((metrics) => ({ metrics })),
+    ],
+  });
   return sections;
 }
 
@@ -1500,10 +1551,41 @@ const PANEL_INFO = [
   [/\/all\/([^/]+)\/has_error\/mean$/, "error rate", "share of the batch's traces that errored"],
   [/\/all\/cancelled\/mean$/, "cancelled rate", "share of the eval's episodes the pipeline cancelled"],
   ["optim/grad_norm", "grad norm", "gradient norm of the optimizer step"],
+  ["optim/grad_norm_max", "grad norm (max)", "max pre-clip gradient norm across substeps"],
+  ["optim/post_clip_grad_norm", "post-clip grad norm", "gradient norm after clipping"],
+  ["optim/grad_clipped_frac", "grad clip hit rate", "fraction of optimizer substeps that hit grad_clip_norm"],
+  ["optim/param_norm", "parameter L2 norm", "global FP32 L2 norm of trainable weights after step"],
+  ["optim/z_loss", "output z-loss", "mean (logsumexp(logits))^2 across tokens; catches softmax logit drift (OLMo 2 / PaLM)"],
+  ["optim/logit_max_abs", "output max |logit|", "max absolute output logit magnitude; warns before BF16 precision loss (> 80)"],
+  ["optim/adam_g2v_ratio", "AdamW β₂ health", "AdamW G2V ratio ||g||/||√v||, RMS(u_t), and ε-dominated fraction (catches β₂ staleness & underflow)"],
+  ["optim/lora_b_over_a_norm_ratio", "LoRA ||B|| / ||A|| ratio", "Frobenius norm balance between LoRA B and A factors"],
+  ["optim/lora_effective_rank_util", "LoRA spectral rank", "Shannon effective rank utilization (eRank / r) and stable rank via r×r QR-SVD"],
   ["optim/lr", "learning rate", "learning rate of the optimizer step"],
   ["entropy/all/mean", "entropy", "mean token entropy of the policy over the batch"],
+  ["entropy/fork_top20_mean", "80/20 entropy (fork / all / base)", "top-20% forking-token entropy vs overall vs bottom-80% boilerplate entropy (Wang et al. NeurIPS 2025)"],
+  ["entropy/fork_ratio", "fork / base entropy ratio", "ratio of top-20% forking-token entropy to bottom-80% boilerplate entropy"],
+  ["optim/entropy_cov", "entropy cov(log π, A)", "covariance between token log-prob and advantage; positive spikes predict entropy collapse (Cui et al. 2025)"],
+  ["optim/clipfrac", "PPO/CISPO clip fraction", "total / clip-high / clip-low token fraction (DAPO asymmetric clipping diagnostic)"],
+  ["optim/seq_clipfrac", "GSPO seq clip fraction", "sequence-level geometric-mean importance ratio clip fraction (Qwen3 GSPO)"],
+  ["optim/sample_nll", "sample vs train NLL", "mean negative log-likelihood on sampled vs trainer logprobs"],
+  ["loss/sum", "policy loss (sum)", "total policy loss summed across datums in the step"],
   ["mismatch_kl/all/mean", "mismatch KL", "KL between the trainer's logprobs and the sampling logprobs of the same tokens"],
-  ["kl_ent_ratio/mean", "KL / entropy", "mismatch KL over entropy"],
+  ["is/token_mult_prob_error", "mult prob error", "mean exp(|Δlogp|) between sampler and trainer (ideal = 1.0, warn > 1.02; NeMo-RL)"],
+  ["is/log_ratio_abs_max", "|Δlogp| tail (max / p99)", "worst-case and p99 per-token |log π_train - log π_sample| (catches toxic tail outliers)"],
+  ["is/ess_ratio", "IS ESS ratio", "normalized importance-sampling effective sample size (healthy > 0.7, failure < 0.3)"],
+  ["is/kl_k3_over_k2", "KL k3 / k2 tail ratio", "ratio of Schulman k3 to k2 KL (> 2.0 warns of heavy-tailed exp(Δlogp) blowup)"],
+  ["is/ppl_ratio", "PPL ratio (train / sample)", "exp(-mean(Δlogp)); measures systematic sharpness/temperature mismatch (ideal = 1.0)"],
+  ["is/chi2_token", "IS χ² divergence", "token-level and sequence-level χ² importance-weight variance (warn > 0.5)"],
+  ["is/veto_seq_frac", "veto sequence rate", "fraction of sequences with catastrophic token ratio (< 1e-4 or > 1e4)"],
+  ["repro/group_unique_response_frac", "group unique response rate", "fraction of unique completions within each prompt group (catches constant-seed collapse)"],
+  ["repro/logprob_exact_match_frac", "logprob exact-match rate", "fraction of action tokens with |log π_train - log π_sample| < 1e-6"],
+  ["env/all/by_group/frac_mixed", "group outcome mix", "share of prompt groups with mixed rewards (trainable signal) vs all-good vs all-bad"],
+  ["env/all/ac_tokens_correct_mean", "Dr.GRPO length (correct vs wrong)", "mean action tokens on correct vs wrong episodes (catches length-normalization bias)"],
+  ["env/all/len_wrong_over_correct", "wrong / correct length ratio", "ratio of wrong-episode length to correct-episode length (> 1.6 warns of verbosity bias)"],
+  ["env/all/frac_truncated", "truncation / loop / idle rates", "episode truncation rate, 8-gram repetition loop rate, and multi-turn idle-turn rate"],
+  ["env/all/loss_mask_ratio", "assistant loss mask ratio", "fraction of total context tokens belonging to assistant actions (catches TITO mask leaks)"],
+  ["perf/tokens_per_sec", "throughput (tok/s)", "total tokens/s and action tokens/s across the full step"],
+  ["time/sampling_straggler_ratio", "sampling straggler ratio", "max / mean group sampling time (flags long-tail rollout bubbles)"],
   ["max_vio/mean", "max vio", "expert load imbalance: the busiest expert's tokens over the balanced load, minus one; mean over layers, the worst layer dashed"],
   ["loss/mean", "loss", "mean training loss of the step"],
   ["loss/perplexity", "perplexity", "perplexity of the training loss"],

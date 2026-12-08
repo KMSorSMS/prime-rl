@@ -1,4 +1,14 @@
-from prime_rl.dashboard.server import _augment_tinker_metric_row
+from pathlib import Path
+
+from prime_rl.dashboard.server import _augment_tinker_metric_row, is_run_dir
+
+
+def test_is_run_dir_discovers_bare_tinker_metrics_jsonl(tmp_path: Path) -> None:
+    run = tmp_path / "tinker_run"
+    run.mkdir()
+    assert not is_run_dir(run)
+    (run / "metrics.jsonl").write_text('{"step": 0}\n')
+    assert is_run_dir(run)
 
 
 def test_augment_tinker_metric_row_sets_effective_and_all_reward_and_preserves_canonical() -> None:

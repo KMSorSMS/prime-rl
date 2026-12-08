@@ -96,7 +96,7 @@ _json_cache: dict[Path, tuple[tuple[int, float], dict]] = {}
 def is_run_dir(path: Path) -> bool:
     if not path.is_dir() or path.name.startswith("."):
         return False
-    return any((path / marker).exists() for marker in ("configs", "logs", "monitors", "traces.jsonl"))
+    return any((path / marker).exists() for marker in ("configs", "logs", "monitors", "traces.jsonl", "metrics.jsonl"))
 
 
 _dirs_file_state: tuple[float, list[Path]] = (0.0, [])
@@ -661,6 +661,9 @@ def _augment_tinker_metric_row(row: dict, scope: str) -> dict:
         row.setdefault("mismatch_kl/all/mean", mismatch_kl)
         if isinstance(entropy, (int, float)) and entropy > 0:
             row.setdefault("kl_ent_ratio/mean", mismatch_kl / entropy)
+    trunc = row.get("env/all/frac_truncated")
+    if isinstance(trunc, (int, float)):
+        row.setdefault(f"{scope}/effective/agent/is_truncated/mean", trunc)
     step_time = row.get("time/total")
     if isinstance(step_time, (int, float)):
         row.setdefault("time/step", step_time)
