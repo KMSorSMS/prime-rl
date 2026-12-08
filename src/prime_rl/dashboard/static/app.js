@@ -1410,7 +1410,9 @@ $("#overview-body").addEventListener("mousemove", (e) => {
   const host = $("#tab-overview").getBoundingClientRect();
   const left = Math.min(e.clientX - host.left + 12, host.width - tip.offsetWidth - 8);
   tip.style.left = `${Math.max(4, left)}px`;
-  tip.style.top = `${e.clientY - host.top + 14}px`;
+  const flipUp = e.clientY + tip.offsetHeight + 18 > window.innerHeight;
+  const top = flipUp ? e.clientY - host.top - tip.offsetHeight - 10 : e.clientY - host.top + 14;
+  tip.style.top = `${Math.max(4, top)}px`;
 });
 $("#overview-body").addEventListener("mouseleave", () => {
   $("#swarm-tip").hidden = true;
@@ -1535,63 +1537,216 @@ function buildSections(meta) {
 
 let activeFilter = null;
 
+const SECTION_SUBTITLES = {
+  stability: "核心稳定性：梯度范数、策略熵与训推 KL 偏移",
+  "mismatch & IS": "训推一致性（Trainer vs Sampler）与重要性采样尾部风险",
+  "policy & entropy": "探索健康度、熵坍塌预警与 PPO / GSPO 裁剪动态",
+  "optimizer & weights": "梯度裁剪、Logit 稳定性、AdamW 健康度与 LoRA 秩利用",
+  "reproducibility & groups": "采样多样性、可训练分组占比、长度偏置与截断/循环率",
+  performance: "单步耗时、Token 吞吐与慢轨迹长尾木桶效应",
+};
+
+/* Short 3–7 char legend labels for multi-series cards so 3 items fit on one line. */
+const SERIES_SHORT_LABEL = {
+  "entropy/fork_top20_mean": "fork20",
+  "entropy/all/mean": "all",
+  "entropy/base_bot80_mean": "bot80",
+  "optim/adam_g2v_ratio": "g/√v",
+  "optim/adam_rms_update": "rms(u)",
+  "optim/adam_eps_dom_frac": "ε-dom",
+  "optim/lora_effective_rank_util": "eRank/r",
+  "optim/lora_stable_rank": "sRank",
+  "env/all/by_group/frac_mixed": "mixed",
+  "env/all/by_group/frac_all_good": "all-ok",
+  "env/all/by_group/frac_all_bad": "all-bad",
+  "env/all/ac_tokens_correct_mean": "correct",
+  "env/all/ac_tokens_wrong_mean": "wrong",
+  "env/all/frac_truncated": "trunc",
+  "env/all/repeat_8gram_frac": "8gram",
+  "env/all/idle_turn_frac": "idle",
+  "is/chi2_token": "token",
+  "is/chi2_seq": "seq",
+  "is/log_ratio_abs_max": "max",
+  "is/log_ratio_abs_p99": "p99",
+  "optim/grad_norm": "pre",
+  "optim/grad_norm_max": "max",
+  "optim/post_clip_grad_norm": "post",
+  "optim/clipfrac": "total",
+  "optim/clip_high_frac": "high",
+  "optim/clip_low_frac": "low",
+  "optim/sample_nll": "sample",
+  "optim/train_nll": "train",
+  "repro/logprob_exact_match_frac": "all",
+  "repro/tim_substep0_exact_match_frac": "step0",
+  "perf/tokens_per_sec": "total",
+  "perf/action_tokens_per_sec": "action",
+};
+
+function shortSeriesLabel(key, fallback) {
+  return SERIES_SHORT_LABEL[key] ?? fallback;
+}
+
+/* Empirically vetted health thresholds (cross-checked against real Qwen3 GPU runs).
+   dir: "high" (warn/bad when >=), "low" (warn/bad when <=), "band" (outside [lo, hi]). */
+const METRIC_HEALTH = {
+  "mismatch_kl/all/mean": { dir: "high", ideal: 0, warn: 0.01, bad: 0.05 },
+  "mismatch_kl/tim_substep0": { dir: "high", ideal: 0, warn: 0.005, bad: 0.02 },
+  "kl_ent_ratio/mean": { dir: "high", ideal: 0, warn: 0.05, bad: 0.15 },
+  "is/token_mult_prob_error": { dir: "high", ideal: 1.0, warn: 1.02, bad: 1.05 },
+  "is/log_ratio_abs_max": { dir: "high", warn: 2.5, bad: 5.0 },
+  "is/log_ratio_abs_p99": { dir: "high", warn: 0.3, bad: 1.0 },
+  "is/ess_ratio": { dir: "low", ideal: 1.0, warn: 0.5, bad: 0.3 },
+  "is/kl_k3_over_k2": { dir: "band", ideal: 1.0, warn: [0.5, 2.0], bad: [0.25, 5.0] },
+  "is/ppl_ratio": { dir: "band", ideal: 1.0, warn: [0.98, 1.02], bad: [0.95, 1.05] },
+  "is/chi2_token": { dir: "high", ideal: 0, warn: 0.5, bad: 1.0 },
+  "is/chi2_seq": { dir: "high", ideal: 0, warn: 2.0, bad: 10.0 },
+  "is/veto_seq_frac": { dir: "high", ideal: 0, warn: 0.005, bad: 0.02 },
+  "entropy/all/mean": { dir: "band", warn: [0.02, 1.5], bad: [0.008, 2.5] },
+  "entropy/fork_top20_mean": { dir: "low", warn: 0.08, bad: 0.03 },
+  "entropy/base_bot80_mean": { dir: "high", warn: 0.1, bad: 0.2 },
+  "entropy/fork_ratio": { dir: "low", warn: 5.0, bad: 2.0 },
+  "optim/entropy_cov": { dir: "high", ideal: 0, warn: 0.1, bad: 0.25 },
+  "optim/clipfrac": { dir: "high", warn: 0.15, bad: 0.3 },
+  "optim/clip_high_frac": { dir: "high", warn: 0.05, bad: 0.1 },
+  "optim/seq_clipfrac": { dir: "high", warn: 0.35, bad: 0.65 },
+  "optim/grad_clipped_frac": { dir: "high", ideal: 0, warn: 0.2, bad: 0.5 },
+  "optim/logit_max_abs": { dir: "high", warn: 85, bad: 120 },
+  "optim/adam_g2v_ratio": { dir: "high", ideal: 1.0, warn: 3.0, bad: 6.0 },
+  "optim/adam_rms_update": { dir: "high", warn: 1.05, bad: 1.5 },
+  "optim/adam_eps_dom_frac": { dir: "high", ideal: 0, warn: 0.25, bad: 0.5 },
+  "optim/lora_b_over_a_norm_ratio": { dir: "high", warn: 5.0, bad: 10.0 },
+  "optim/lora_effective_rank_util": { dir: "high", warn: 0.9, bad: 0.96 },
+  "optim/lora_stable_rank": { dir: "low", warn: 1.5, bad: 1.15 },
+  "repro/group_unique_response_frac": { dir: "low", ideal: 1.0, warn: 0.5, bad: 0.3 },
+  "repro/logprob_exact_match_frac": { dir: "low", warn: 0.25, bad: 0.05 },
+  "repro/tim_substep0_exact_match_frac": { dir: "low", warn: 0.25, bad: 0.05 },
+  "env/all/by_group/frac_mixed": { dir: "low", warn: 0.15, bad: 0.05 },
+  "env/all/len_wrong_over_correct": { dir: "high", ideal: 1.0, warn: 1.6, bad: 2.2 },
+  "env/all/frac_truncated": { dir: "high", ideal: 0, warn: 0.05, bad: 0.2 },
+  "env/all/repeat_8gram_frac": { dir: "high", ideal: 0, warn: 0.01, bad: 0.05 },
+  "env/all/idle_turn_frac": { dir: "high", ideal: 0, warn: 0.05, bad: 0.15 },
+  "env/all/loss_mask_ratio": { dir: "band", warn: [0.05, 0.92], bad: [0.01, 0.98] },
+  "time/sampling_straggler_ratio": { dir: "high", ideal: 1.0, warn: 2.0, bad: 2.5 },
+};
+
+function healthSpecFor(key) {
+  if (METRIC_HEALTH[key]) return METRIC_HEALTH[key];
+  if (/\/is_truncated\/mean$/.test(key)) return METRIC_HEALTH["env/all/frac_truncated"];
+  if (/\/has_error\/mean$/.test(key)) return { dir: "high", ideal: 0, warn: 0.005, bad: 0.05 };
+  if (/\/is_timeout\/mean$/.test(key)) return { dir: "high", ideal: 0, warn: 0.01, bad: 0.05 };
+  return null;
+}
+
+function evalMetricHealth(key, val) {
+  const spec = healthSpecFor(key);
+  if (!spec || val == null || !Number.isFinite(val)) return null;
+  if (spec.dir === "high") {
+    if (spec.bad != null && val >= spec.bad) return "bad";
+    if (spec.warn != null && val >= spec.warn) return "warn";
+    return "ok";
+  }
+  if (spec.dir === "low") {
+    if (spec.bad != null && val <= spec.bad) return "bad";
+    if (spec.warn != null && val <= spec.warn) return "warn";
+    return "ok";
+  }
+  if (spec.dir === "band") {
+    if (spec.bad && (val <= spec.bad[0] || val >= spec.bad[1])) return "bad";
+    if (spec.warn && (val <= spec.warn[0] || val >= spec.warn[1])) return "warn";
+    return "ok";
+  }
+  return null;
+}
+
+function healthRank(level) {
+  return level === "bad" ? 2 : level === "warn" ? 1 : level === "ok" ? 0 : -1;
+}
+
+function formatHealthRange(spec) {
+  if (!spec) return "";
+  const parts = [];
+  if (spec.ideal != null) parts.push(`理想 ${spec.ideal}`);
+  if (spec.dir === "high") {
+    if (spec.warn != null) parts.push(`正常 < ${spec.warn}`);
+    if (spec.warn != null) parts.push(`警惕 ≥ ${spec.warn}`);
+    if (spec.bad != null) parts.push(`告警 ≥ ${spec.bad}`);
+  } else if (spec.dir === "low") {
+    if (spec.warn != null) parts.push(`正常 > ${spec.warn}`);
+    if (spec.warn != null) parts.push(`警惕 ≤ ${spec.warn}`);
+    if (spec.bad != null) parts.push(`告警 ≤ ${spec.bad}`);
+  } else if (spec.dir === "band") {
+    if (spec.warn) parts.push(`正常 ${spec.warn[0]} ~ ${spec.warn[1]}`);
+    if (spec.bad) parts.push(`告警 < ${spec.bad[0]} 或 > ${spec.bad[1]}`);
+  }
+  return parts.join(" · ");
+}
+
+function latestPoint(points) {
+  if (!points?.size) return null;
+  let maxX = -Infinity;
+  for (const x of points.keys()) if (x > maxX) maxX = x;
+  const val = points.get(maxX);
+  return val == null || !Number.isFinite(val) ? null : { step: maxX, val };
+}
+
 /* the overview names its panels for reading and says how each is computed; the raw
    key stays in the panel's hover card, and the metrics tab keeps every key as logged.
+   Tuple: [pattern, plainLabel, whatDesc, actionHint?]
    Group 1 of a pattern is the agent (or the validation set), `$k` the k of avg@k / pass@k */
 const PANEL_INFO = [
-  [/\/effective\/([^/]+)\/reward\/mean$/, "mean reward", "mean reward over the effective traces of the batch (error-free and trainable), one point per step"],
-  [/\/all\/([^/]+)\/reward\/mean$/, "mean reward (all)", "mean reward over every trace of the batch, errored ones counted as zero"],
+  [/\/effective\/([^/]+)\/reward\/mean$/, "mean reward", "有效样本（无报错）的平均奖励，衡量策略是否真正在学好。", "若长期平台期或下跌，结合 group outcome mix、entropy 和 KL 排查。"],
+  [/\/all\/([^/]+)\/reward\/mean$/, "mean reward (all)", "全量样本的平均奖励（报错样本按 0 计），与有效奖励对比可看出环境故障拖累。", "若明显低于 mean reward，说明有环境报错或超时。"],
   [/\/all\/([^/]+)\/avg@(\d+)$/, "avg@$k", "mean reward over the $k rollouts of each task, averaged over the tasks, errored rollouts counted as zero"],
   [/\/effective\/([^/]+)\/avg@(\d+)$/, "avg@$k (effective)", "mean reward over the $k rollouts of each task, averaged over the tasks, errored rollouts left out"],
   [/\/effective\/([^/]+)\/pass@(\d+)$/, "pass@$k", "share of tasks with at least one correct rollout among $k, the unbiased estimate"],
-  [/\/effective\/num_turns\/mean$/, "mean turns", "mean turns per episode"],
-  [/\/effective\/num_total_tokens\/mean$/, "mean tokens", "mean tokens per episode, prompt and completion together"],
+  [/\/effective\/num_turns\/mean$/, "mean turns", "每条轨迹的平均交互轮数。"],
+  [/\/effective\/num_total_tokens\/mean$/, "mean tokens", "每条样本的平均总长度（Prompt + 生成回复）。"],
   [/\/effective\/num_branches\/mean$/, "mean branches", "mean prefix branches per episode"],
-  [/\/effective\/([^/]+)\/is_truncated\/mean$/, "truncation rate", "share of the effective traces cut off by a length or turn limit"],
+  [/\/effective\/([^/]+)\/is_truncated\/mean$/, "truncation rate", "触及 max_tokens 或最大轮数而被强制截断的轨迹比例。", "超过 20% 说明输出预算偏紧或模型出现冗长/复读。"],
   [/\/all\/([^/]+)\/is_timeout\/mean$/, "timeout rate", "share of the batch's traces that hit a stage timeout"],
   [/\/all\/([^/]+)\/has_error\/mean$/, "error rate", "share of the batch's traces that errored"],
   [/\/all\/cancelled\/mean$/, "cancelled rate", "share of the eval's episodes the pipeline cancelled"],
-  ["optim/grad_norm", "grad norm", "gradient norm of the optimizer step"],
-  ["optim/grad_norm_max", "grad norm (max)", "max pre-clip gradient norm across substeps"],
-  ["optim/post_clip_grad_norm", "post-clip grad norm", "gradient norm after clipping"],
-  ["optim/grad_clipped_frac", "grad clip hit rate", "fraction of optimizer substeps that hit grad_clip_norm"],
-  ["optim/param_norm", "parameter L2 norm", "global FP32 L2 norm of trainable weights after step"],
-  ["optim/z_loss", "output z-loss", "mean (logsumexp(logits))^2 across tokens; catches softmax logit drift (OLMo 2 / PaLM)"],
-  ["optim/logit_max_abs", "output max |logit|", "max absolute output logit magnitude; warns before BF16 precision loss (> 80)"],
-  ["optim/adam_g2v_ratio", "AdamW β₂ health", "AdamW G2V ratio ||g||/||√v||, RMS(u_t), and ε-dominated fraction (catches β₂ staleness & underflow)"],
-  ["optim/lora_b_over_a_norm_ratio", "LoRA ||B|| / ||A|| ratio", "Frobenius norm balance between LoRA B and A factors"],
-  ["optim/lora_effective_rank_util", "LoRA spectral rank", "Shannon effective rank utilization (eRank / r) and stable rank via r×r QR-SVD"],
-  ["optim/lr", "learning rate", "learning rate of the optimizer step"],
-  ["entropy/all/mean", "entropy", "mean token entropy of the policy over the batch"],
-  ["entropy/fork_top20_mean", "80/20 entropy (fork / all / base)", "top-20% forking-token entropy vs overall vs bottom-80% boilerplate entropy (Wang et al. NeurIPS 2025)"],
-  ["entropy/fork_ratio", "fork / base entropy ratio", "ratio of top-20% forking-token entropy to bottom-80% boilerplate entropy"],
-  ["optim/entropy_cov", "entropy cov(log π, A)", "covariance between token log-prob and advantage; positive spikes predict entropy collapse (Cui et al. 2025)"],
-  ["optim/clipfrac", "PPO/CISPO clip fraction", "total / clip-high / clip-low token fraction (DAPO asymmetric clipping diagnostic)"],
-  ["optim/seq_clipfrac", "GSPO seq clip fraction", "sequence-level geometric-mean importance ratio clip fraction (Qwen3 GSPO)"],
-  ["optim/sample_nll", "sample vs train NLL", "mean negative log-likelihood on sampled vs trainer logprobs"],
-  ["loss/sum", "policy loss (sum)", "total policy loss summed across datums in the step"],
-  ["mismatch_kl/all/mean", "mismatch KL", "KL between the trainer's logprobs and the sampling logprobs of the same tokens"],
-  ["is/token_mult_prob_error", "mult prob error", "mean exp(|Δlogp|) between sampler and trainer (ideal = 1.0, warn > 1.02; NeMo-RL)"],
-  ["is/log_ratio_abs_max", "|Δlogp| tail (max / p99)", "worst-case and p99 per-token |log π_train - log π_sample| (catches toxic tail outliers)"],
-  ["is/ess_ratio", "IS ESS ratio", "normalized importance-sampling effective sample size (healthy > 0.7, failure < 0.3)"],
-  ["is/kl_k3_over_k2", "KL k3 / k2 tail ratio", "ratio of Schulman k3 to k2 KL (> 2.0 warns of heavy-tailed exp(Δlogp) blowup)"],
-  ["kl_ent_ratio/mean", "KL / entropy ratio", "ratio of mismatch KL to policy entropy (warn > 0.1)"],
-  ["mismatch_kl/tim_substep0", "pure TIM (substep 0)", "substep-0 k3 mismatch KL on exact rollout weights before any optimizer step"],
-  ["is/ppl_ratio", "PPL ratio (train / sample)", "exp(-mean(Δlogp)); measures systematic sharpness/temperature mismatch (ideal = 1.0)"],
-  ["is/chi2_token", "IS χ² divergence", "token-level and sequence-level χ² importance-weight variance (warn > 0.5)"],
-  ["is/veto_seq_frac", "veto sequence rate", "fraction of sequences with catastrophic token ratio (< 1e-4 or > 1e4)"],
-  ["repro/group_unique_response_frac", "group unique response rate", "fraction of unique completions within each prompt group (catches constant-seed collapse)"],
-  ["repro/logprob_exact_match_frac", "logprob exact-match rate", "fraction of action tokens with |log π_train - log π_sample| < 1e-6"],
-  ["env/all/by_group/frac_mixed", "group outcome mix", "share of prompt groups with mixed rewards (trainable signal) vs all-good vs all-bad"],
-  ["env/all/ac_tokens_correct_mean", "Dr.GRPO length (correct vs wrong)", "mean action tokens on correct vs wrong episodes (catches length-normalization bias)"],
-  ["env/all/len_wrong_over_correct", "wrong / correct length ratio", "ratio of wrong-episode length to correct-episode length (> 1.6 warns of verbosity bias)"],
-  ["env/all/frac_truncated", "truncation / loop / idle rates", "episode truncation rate, 8-gram repetition loop rate, and multi-turn idle-turn rate"],
-  ["env/all/repeat_8gram_frac", "truncation / loop / idle rates", "episode truncation rate, 8-gram repetition loop rate, and multi-turn idle-turn rate"],
-  ["env/all/idle_turn_frac", "truncation / loop / idle rates", "episode truncation rate, 8-gram repetition loop rate, and multi-turn idle-turn rate"],
-  ["env/all/loss_mask_ratio", "assistant loss mask ratio", "fraction of total context tokens belonging to assistant actions (catches TITO mask leaks)"],
-  ["perf/tokens_per_sec", "throughput (tok/s)", "total tokens/s and action tokens/s across the full step"],
-  ["time/sampling_straggler_ratio", "sampling straggler ratio", "max / mean group sampling time (flags long-tail rollout bubbles)"],
-  ["max_vio/mean", "max vio", "expert load imbalance: the busiest expert's tokens over the balanced load, minus one; mean over layers, the worst layer dashed"],
+  ["optim/grad_norm", "grad norm", "单步反向传播后的全局梯度 L2 范数（注意 sum-loss 下数值与 batch token 数成正比）。", "关注相对基线的突然尖峰（>5× 中位数），比绝对值更有意义。"],
+  ["optim/grad_norm_max", "grad norm (max)", "多 substep 中最大的裁剪前梯度范数。"],
+  ["optim/post_clip_grad_norm", "post-clip grad norm", "梯度裁剪后的实际更新梯度范数。"],
+  ["optim/grad_clipped_frac", "grad clip hit rate", "触发 grad_clip_norm 梯度裁剪的 substep 比例。", "持续 >50% 说明学习率偏大或 loss 尺度过大；始终为 0 需确认是否开启了 grad_clip_norm。"],
+  ["optim/param_norm", "weight L2 norm", "所有可训练参数的全局 FP32 L2 范数，监控权重是否爆炸或漂移。", "正常应平滑缓慢变化；若单调陡升说明权重发散或需调大 weight decay。"],
+  ["optim/z_loss", "logit shift (z-loss)", "输出层 (logsumexp(logits))² 的均值，监控 Softmax Logit 整体漂移（OLMo 2 / PaLM）。", "不同预训练底座初始基线不同（Qwen3 约 1800~2000），重点盯是否相对 Step 0 成倍飙升。"],
+  ["optim/logit_max_abs", "max output |logit|", "词表输出 Logit 的最大绝对值。", ">85 接近 BF16 精度衰减区，>120 极易引发 softmax 溢出或 NaN。"],
+  ["optim/adam_g2v_ratio", "AdamW update health", "Full-FT AdamW 健康度：g/√v 衡量梯度的二阶矩是否过时（β₂ 滞后），rms(u) 是实际更新步长 RMS，ε-dom 是被 eps 主导的参数占比。", "若 g/√v 长期 >3 说明 β₂ 过慢跟不上策略变化；ε-dom >25% 说明梯度下溢或 eps 偏大。"],
+  ["optim/lora_b_over_a_norm_ratio", "LoRA B / A norm ratio", "LoRA 矩阵 ‖B‖ / ‖A‖ 的 Frobenius 范数比，反映低秩适配器学习进度。", "初始化 B=0，训练中应从 0 平滑爬升；若飙升 >5 说明 B 过度放大。"],
+  ["optim/lora_effective_rank_util", "LoRA rank usage", "LoRA 更新矩阵的谱秩诊断：eRank/r 为香农有效秩利用率，sRank 为稳定秩（r×r QR-SVD 精确计算）。", "eRank/r 长期 >0.90 说明 LoRA rank 可能吃满欠拟合；sRank 跌近 1.0 说明退化为秩-1。"],
+  ["optim/lr", "learning rate", "当前优化器步使用的学习率。"],
+  ["entropy/all/mean", "policy entropy", "策略输出分布的平均 Token 熵（单位 nat），衡量探索随机性。", "Instruct 模型做数学题起始约 0.03~0.1；若跌破 0.008 说明策略彻底坍塌丧失探索。"],
+  ["entropy/fork_top20_mean", "decision vs base entropy", "80/20 分叉熵拆解（Wang et al. NeurIPS 2025）：fork20 是最高熵 20% 关键决策词，bot80 是低熵 80% 常规连接词。", "RL 探索主要发生在 fork20；若 fork20 跌破 0.08 说明思考分支枯竭，bot80 >0.1 说明语言退化。"],
+  ["entropy/fork_ratio", "fork / base entropy", "关键决策词（top-20%）与常规词（bot-80%）的熵比值。", "比值应远大于 5；若跌近 1~2 说明分布变得均匀退化或胡言乱语。"],
+  ["optim/entropy_cov", "entropy collapse risk", "Token log 概率与 Advantage 的协方差 Cov(log π, A)（Cui et al. 2025 熵坍塌先验指标）。", "正常接近 0；持续显著为正（>0.1）预示高概率词不断获得正优势，即将发生熵坍塌。"],
+  ["optim/clipfrac", "PPO clip rate", "PPO/CISPO 重要性比率触发裁剪的 Token 占比，拆分为 total / high（上截断）/ low（下截断）。", "total >15% 或单边 high >5% 说明单步策略步子迈太大，建议调小 lr 或 num_substeps。"],
+  ["optim/seq_clipfrac", "seq clip rate (GSPO)", "序列级几何平均重要性比率触发裁剪的样本占比（Qwen3 GSPO）。", "比 token clip 更敏感；>35% 表示整条轨迹已显著偏离采样策略。"],
+  ["optim/sample_nll", "sample vs train NLL", "同一批轨迹在推理侧（sample）与训练侧（train）的平均负对数似然。", "两条曲线应紧贴；若明显分开说明训推不一致或单步策略偏移过大。"],
+  ["loss/sum", "policy loss (sum)", "当前步所有样本累加的策略损失（注意 PPO loss 符号可正可负，不一定单调下降）。", "重点看是否出现异常量级跳变或 NaN，而非追求单调变小。"],
+  ["mismatch_kl/all/mean", "train–infer KL", "全 batch 推理侧与训练侧的 k3 KL 散度（当 num_substeps > 1 时包含 substep 1+ 的策略更新偏移）。", "若此图偏高但 engine KL (substep 0) 很低，说明只是 PPO 步幅大，不是推理引擎 Bug。"],
+  ["mismatch_kl/tim_substep0", "engine KL (substep 0)", "仅在 substep 0（尚未执行参数更新、训推权重完全一致时）测得的纯数值 KL 散度（TIM）。", "最纯净的 SGLang ↔ Megatron 数值对齐体检：正常 <0.005；≥0.02 需查权重同步、量化或模板 Bug。"],
+  ["is/token_mult_prob_error", "token prob error", "每个 Token 的平均概率倍率误差 exp(|log π_train − log π_sample|)（NeMo-RL）。", "理想 1.0；>1.05 表示训推概率已有明显偏差（多 substep 下也会随策略更新上升）。"],
+  ["is/log_ratio_abs_max", "log-prob gap tail", "全 batch 中最极端的 Token |Δlogp| 最大值（max）与 99 分位（p99），用于抓毒丸长尾 Token。", "max >5 表示单个 Token 概率差超 148 倍，极易炸梯度，可开启 MIS/TIS 防护。"],
+  ["is/ess_ratio", "effective sample size", "重要性采样的归一化有效样本比例 ESS/N，反映梯度更新由多少比例的样本真正贡献。", "健康 >0.7；跌破 0.3 说明梯度几乎被极少数异常比率样本垄断。"],
+  ["is/kl_k3_over_k2", "KL tail skew (k3/k2)", "Schulman k3 与 k2 KL 估计量之比，双向探测重尾偏移（对称小偏移时严格等于 1.0）。", ">2.0 提示正尾爆炸（训练概率远高于采样）；<0.5 提示负尾重尾（训练概率远低于采样）。"],
+  ["kl_ent_ratio/mean", "KL / entropy ratio", "训推 KL 与策略熵之比（相对噪声信噪比）：同样 0.01 的 KL 在低熵策略上破坏力更大。", "健康 <0.05；>0.15 说明偏移量已占策略自身不确定性的很大比例。"],
+  ["is/ppl_ratio", "PPL ratio (train/smpl)", "训练侧与采样侧困惑度之比 exp(−mean(Δlogp))，探测系统性温度/锐度偏差。", "理想 1.0；持续偏离 0.98~1.02 说明存在系统性温度、RoPE 或 KV-Cache 精度偏差。"],
+  ["is/chi2_token", "IS weight variance (χ²)", "Token 级（token）与序列级（seq）的非负 Pearson 卡方重要性权重方差 E[(r−1)²]。", "直接对应重要性采样梯度方差；token >0.5 或 seq >2.0 说明方差偏大易震荡。"],
+  ["is/veto_seq_frac", "extreme-ratio seqs", "包含极端比率 Token（r < 1e-4 或 r > 1e4）的毒丸轨迹占比。", "理想为 0；只要 >0.5% 就强烈建议开启 Geo-Sequence MIS 屏蔽毒丸序列。"],
+  ["repro/group_unique_response_frac", "unique responses / grp", "同 Prompt 组内互不相同的回复占比，用于抓确定性模式下采样种子未区分导致的重复坍塌。", "健康 >0.5；若跌至 1/G 说明同组采样全一模一样，优势恒为 0 无法学习。"],
+  ["repro/logprob_exact_match_frac", "exact logprob match", "训推 logprob 几乎逐位一致（|Δlogp| < 1e-6）的 Token 占比（all 为全 batch，step0 为纯 substep 0）。", "确定性 L4 模式下监控回归的黄金指针；骤降意味着引擎或同步引入了非预期数值漂移。"],
+  ["env/all/by_group/frac_mixed", "group outcome mix", "Prompt 分组奖励结构：mixed（有对有错，唯一产生非零 GRPO 优势的组）、all-ok（全对）、all-bad（全错）。", "mixed <15% 说明大部分采样白跑了（零梯度）；all-ok 过高说明题太简单，all-bad 过高说明题太难。"],
+  ["env/all/ac_tokens_correct_mean", "response len (ok / bad)", "答对轨迹（correct）与答错轨迹（wrong）的平均生成长度对比（Dr.GRPO 长度偏置诊断）。", "若答错轨迹持续远长于答对轨迹，警惕标准 GRPO 出现长度偏置或冗长幻觉。"],
+  ["env/all/len_wrong_over_correct", "wrong / correct len", "答错平均长度 ÷ 答对平均长度的比值。", "理想接近 1.0；>1.6 警惕模型用废话拉长错误回答，可检查长度归一化或截断惩罚。"],
+  ["env/all/frac_truncated", "trunc / loop / idle", "三类典型采样病态率：trunc（截断率）、8gram（8-gram 死循环复读率）、idle（多轮空转率）。", "trunc >20% 需调大 max_tokens 或防啰嗦；8gram >1% 说明出现复读坍塌。"],
+  ["env/all/repeat_8gram_frac", "trunc / loop / idle", "三类典型采样病态率：trunc（截断率）、8gram（8-gram 死循环复读率）、idle（多轮空转率）。", "8gram >1% 说明出现复读坍塌。"],
+  ["env/all/idle_turn_frac", "trunc / loop / idle", "三类典型采样病态率：trunc（截断率）、8gram（8-gram 死循环复读率）、idle（多轮空转率）。", "idle >5% 说明多轮 Agent 出现无效空转。"],
+  ["env/all/loss_mask_ratio", "trained token share", "总上下文中参与 loss 计算的助手输出 Token 占比，抓 TITO / Chat Template Mask 错位。", "若接近 0 或 >0.95 需立刻检查 loss mask 是否误把用户 Prompt 算进训练或全掩掉了。"],
+  ["perf/tokens_per_sec", "throughput (tok/s)", "端到端吞吐速度：total（含 Prompt 总 Token/s）与 action（仅生成回复 Token/s）。", "骤降时结合 sampling straggler 与 train_step 耗时定位是采样慢还是训练慢。"],
+  ["time/sampling_straggler_ratio", "slow-rollout straggler", "同批次最慢组耗时 ÷ 平均组耗时，衡量同步采样阶段的木桶长尾气泡。", "理想接近 1.0；>2.0 说明少数超长/死循环轨迹拖慢了整批 GPU 利用率。"],
+  ["max_vio/mean", "max vio", "MoE 专家负载均衡偏差（最忙专家负载相对均衡值的超额比例）。"],
   ["loss/mean", "loss", "mean training loss of the step"],
   ["loss/perplexity", "perplexity", "perplexity of the training loss"],
   ["val/loss", "val loss", "mean loss over the validation set"],
@@ -1605,7 +1760,7 @@ const PANEL_INFO = [
   ["perf/mfu", "MFU", "model FLOPs utilization of the trainer"],
   ["perf/throughput", "throughput", "trainer tokens per second"],
   ["perf/peak_memory", "peak memory", "peak GPU memory of the trainer from all sources, max over ranks"],
-  ["time/step", "step time", "wall time of one training step"],
+  ["time/step", "step time", "单步端到端耗时（采样 + 训练 + 权重同步）。"],
   ["time/wait_for_batch", "wait for batch", "time the trainer waited for the next batch"],
   ["time/wait_for_policy", "wait for policy", "time the orchestrator waited for the next policy"],
   ["time/forward_backward", "forward / backward", "time of the step's forward and backward passes"],
@@ -1621,20 +1776,44 @@ const PANEL_INFO = [
 ];
 
 function describeKey(key) {
-  for (const [pattern, label, info] of PANEL_INFO) {
+  for (const [pattern, label, info, action = ""] of PANEL_INFO) {
     if (typeof pattern === "string") {
-      if (pattern === key) return { label, info, agent: null };
+      if (pattern === key) return { label, info, action, agent: null };
       continue;
     }
     const m = key.match(pattern);
-    if (m) return { label: label.replace("$k", m[2]), info: info.replaceAll("$k", m[2]), agent: m[1] ?? null };
+    if (m) {
+      return {
+        label: label.replace("$k", m[2]),
+        info: info.replaceAll("$k", m[2]),
+        action: action.replaceAll("$k", m[2]),
+        agent: m[1] ?? null,
+      };
+    }
   }
   return null;
 }
 
-/* the hover card of a described panel or tile: what it is, how it is computed, its key */
-function infoTipHtml(label, info, key, rows = "") {
-  return `<div class="tip-head">${esc(label)}</div><div class="tip-note">${esc(info)}</div>${rows}<div class="tip-key">${esc(key)}</div>`;
+/* Structured hover card for described panels: title, live health + threshold range,
+   plain-language meaning, troubleshooting action, and raw metric key(s). */
+function infoTipHtml(label, info, key, rows = "", extra = null) {
+  const statusHtml = extra?.statusHtml ?? "";
+  const rangeHtml = extra?.rangeText
+    ? `<div class="tip-sec"><span class="tip-lbl">健康范围</span>${esc(extra.rangeText)}</div>`
+    : "";
+  const actionHtml = extra?.action
+    ? `<div class="tip-sec"><span class="tip-lbl">异常排查</span>${esc(extra.action)}</div>`
+    : "";
+  const keysText = extra?.allKeys?.length > 1 ? extra.allKeys.join(" · ") : key;
+  return (
+    `<div class="tip-head">${esc(label)}</div>` +
+    statusHtml +
+    `<div class="tip-note">${esc(info)}</div>` +
+    rangeHtml +
+    actionHtml +
+    rows +
+    `<div class="tip-key">${esc(keysText)}</div>`
+  );
 }
 
 function compareStores() {
@@ -1756,7 +1935,17 @@ function buildChartLayout(entry, timeAxis) {
         spanGaps: true,
         points: singletonPoints(strand.main, color),
       });
-      const m = { label: labels[mainIdx] || "value", stat: statOf(strand.main.key) ?? "value", color, dataIdx: cols.length };
+      const m = {
+        label: labels[mainIdx] || "value",
+        shortLabel: shortSeriesLabel(strand.main.key, labels[mainIdx] || "value"),
+        stat: statOf(strand.main.key) ?? "value",
+        color,
+        dashed: si > 0,
+        key: strand.main.key,
+        run: strand.main.run,
+        s: strand.main,
+        dataIdx: cols.length,
+      };
       meta.push(m);
       mainIdx++;
       const aux = [strand.lo, strand.hi, ...strand.overlays].filter(Boolean);
@@ -1879,7 +2068,7 @@ function fmtAxisTicks(vals) {
   const maxAbs = Math.max(...finite.map(Math.abs));
   if (maxAbs >= 1e5 || (maxAbs > 0 && maxAbs < 1e-3)) return labels;
   const intDigits = maxAbs >= 1 ? Math.floor(Math.log10(maxAbs)) + 1 : 1;
-  const maxDecimalsForWidth = Math.max(0, 7 - intDigits);
+  const maxDecimalsForWidth = Math.max(0, 6 - intDigits);
   const decimals = Math.max(0, Math.min(4, maxDecimalsForWidth, Math.ceil(-Math.log10(minStep))));
   return vals.map((v) => (v == null ? "" : v === 0 ? "0" : v.toFixed(decimals)));
 }
@@ -2002,7 +2191,118 @@ function tooltipPlugin(meta, timeAxis, axisLabel = "step") {
   };
 }
 
-function makeChart(el, layout, width, timeAxis = false) {
+/* Collect up to 3 threshold reference lines to draw behind the chart curves.
+   Draws lines ONLY when they fall within the visible [yMin, yMax] so healthy
+   curves (e.g. 4e-4 TIM) are never squashed flat to accommodate a distant line. */
+function collectThresholdLines(entry) {
+  const primaryRun = state.run;
+  const metas = (entry.layout?.meta ?? []).filter((m) => !primaryRun || m.run === primaryRun);
+  if (!metas.length) return [];
+  const multi = metas.length > 1;
+  const isForkPanel = metas.some((m) => m.key === "entropy/fork_top20_mean");
+  const lines = [];
+  const seen = new Set();
+  const pushLine = (val, kind, tag, priority) => {
+    if (val == null || !Number.isFinite(val)) return;
+    const dedupKey = `${kind}:${val}`;
+    if (seen.has(dedupKey)) return;
+    seen.add(dedupKey);
+    lines.push({ val, kind, tag, priority });
+  };
+  for (let i = 0; i < metas.length; i++) {
+    const m = metas[i];
+    if (isForkPanel && m.key === "entropy/all/mean") continue;
+    const spec = healthSpecFor(m.key);
+    if (!spec) continue;
+    const lp = latestPoint(m.s?.points);
+    const sev = lp ? evalMetricHealth(m.key, lp.val) : null;
+    const isPrimary = i === 0;
+    if (!isPrimary && sev !== "warn" && sev !== "bad") continue;
+    const prefix = multi ? `${m.shortLabel} ` : "";
+    if (spec.dir === "band") {
+      if (spec.bad) {
+        pushLine(spec.bad[0], "bad", `${prefix}alert ${spec.bad[0]}`, 3);
+        pushLine(spec.bad[1], "bad", `${prefix}alert ${spec.bad[1]}`, 3);
+      }
+      if (spec.warn) {
+        pushLine(spec.warn[0], "warn", `${prefix}warn ${spec.warn[0]}`, 2);
+        pushLine(spec.warn[1], "warn", `${prefix}warn ${spec.warn[1]}`, 2);
+      }
+    } else {
+      if (spec.bad != null) pushLine(spec.bad, "bad", `${prefix}alert ${spec.bad}`, 3);
+      if (spec.warn != null) pushLine(spec.warn, "warn", `${prefix}warn ${spec.warn}`, 2);
+    }
+    if (isPrimary && spec.ideal != null) {
+      pushLine(spec.ideal, "ideal", `${prefix}ideal ${spec.ideal}`, 1);
+    }
+  }
+  return lines.sort((a, b) => b.priority - a.priority);
+}
+
+/* Draw subtle dashed threshold lines behind data curves (Retina/HiDPI safe). */
+function thresholdPlugin(entry) {
+  const STYLE = {
+    bad: { stroke: "rgba(255, 69, 57, 0.65)", text: "rgba(255, 110, 100, 0.92)", dash: [4, 4] },
+    warn: { stroke: "rgba(255, 209, 102, 0.58)", text: "rgba(255, 214, 118, 0.92)", dash: [4, 4] },
+    ideal: { stroke: "rgba(255, 255, 255, 0.22)", text: "rgba(180, 180, 180, 0.72)", dash: [2, 3] },
+  };
+  return {
+    hooks: {
+      drawAxes: (u) => {
+        const yScale = u.scales.y;
+        if (!yScale || yScale.min == null || yScale.max == null) return;
+        const candidates = collectThresholdLines(entry);
+        if (!candidates.length) return;
+        const { left, top, width, height } = u.bbox;
+        if (width <= 0 || height <= 0) return;
+        const dpr = uPlot.pxRatio || window.devicePixelRatio || 1;
+        const ctx = u.ctx;
+        const drawnY = [];
+        let drawnCount = 0;
+        ctx.save();
+        ctx.beginPath();
+        ctx.rect(left, top, width, height);
+        ctx.clip();
+        ctx.font = `${Math.round(9 * dpr)}px 'ABC Favorit Mono', 'JetBrains Mono', ui-monospace, monospace`;
+        ctx.textAlign = "right";
+        for (const item of candidates) {
+          if (drawnCount >= 3) break;
+          if (item.val < yScale.min || item.val > yScale.max) continue;
+          const yPx = Math.round(u.valToPos(item.val, "y", true)) + 0.5;
+          if (yPx < top || yPx > top + height) continue;
+          const st = STYLE[item.kind];
+          ctx.strokeStyle = st.stroke;
+          ctx.lineWidth = Math.max(1, Math.round(dpr));
+          ctx.setLineDash(st.dash.map((d) => d * dpr));
+          ctx.beginPath();
+          ctx.moveTo(left, yPx);
+          ctx.lineTo(left + width, yPx);
+          ctx.stroke();
+          drawnCount++;
+          // Skip label if too close vertically to an already-drawn label
+          if (drawnY.some((py) => Math.abs(py - yPx) < 12 * dpr)) continue;
+          drawnY.push(yPx);
+          const padX = 4 * dpr;
+          const padY = 2 * dpr;
+          const flipBelow = yPx - top < 13 * dpr;
+          const textW = ctx.measureText(item.tag).width;
+          const boxH = 11 * dpr;
+          const boxX = left + width - textW - padX * 2 - 2 * dpr;
+          const boxY = flipBelow ? yPx + 2 * dpr : yPx - boxH - 2 * dpr;
+          ctx.setLineDash([]);
+          ctx.fillStyle = "rgba(24, 24, 24, 0.84)";
+          ctx.fillRect(boxX, boxY, textW + padX * 2, boxH);
+          ctx.fillStyle = st.text;
+          ctx.textBaseline = "middle";
+          ctx.fillText(item.tag, left + width - padX - 2 * dpr, boxY + boxH / 2 + padY * 0.1);
+        }
+        ctx.restore();
+      },
+    },
+  };
+}
+
+function makeChart(el, layout, width, timeAxis = false, entry = null) {
   const axis = {
     stroke: "#767676",
     grid: { stroke: "rgba(255,255,255,0.06)", width: 1 },
@@ -2047,7 +2347,11 @@ function makeChart(el, layout, width, timeAxis = false) {
       axes: [xAxis, { ...axis, size: 64, values: (u, vals) => fmtAxisTicks(vals) }],
       legend: { show: false },
       bands: layout.bands,
-      plugins: [tooltipPlugin(layout.meta, timeAxis, layout.uSeries[0].label), unzoomPlugin()],
+      plugins: [
+        ...(entry ? [thresholdPlugin(entry)] : []),
+        tooltipPlugin(layout.meta, timeAxis, layout.uSeries[0].label),
+        unzoomPlugin(),
+      ],
       series: layout.uSeries,
     },
     [[], ...layout.cols.map(() => [])],
@@ -2062,10 +2366,12 @@ let lazyObserver = null;
 function mountChart(entry) {
   if (entry.u) return;
   const plotEl = document.createElement("div");
+  plotEl.className = "chart-plot";
   entry.card.appendChild(plotEl);
   const timeAxis = entry.series.every((s) => s.time);
   entry.layout = buildChartLayout(entry, timeAxis);
-  entry.u = makeChart(plotEl, entry.layout, chartWidth(entry.card), timeAxis);
+  entry.card.classList.toggle("has-legend", entry.layout.meta.length >= 2);
+  entry.u = makeChart(plotEl, entry.layout, chartWidth(entry.card), timeAxis, entry);
   updateChart(entry);
 }
 
@@ -2098,13 +2404,31 @@ function renderPanelCard(grid, panel, lazy = false) {
   const title = panelTitle(panel, series, sectionName);
   card.dataset.title = title;
   const keys = series.length ? series.map((s) => s.key) : [panel.metric ?? panel.metrics?.[0] ?? ""];
-  const key = keys.find(describeKey) ?? keys[0];
+  const uniqueKeys = [...new Set(keys)];
+  const key = uniqueKeys.find(describeKey) ?? uniqueKeys[0];
   const described = metricsMode() === "overview" ? describeKey(key) : null;
+  // Distinguish single-series Stability grad_norm from multi-series Optimizer pre/max/post grad_norm
+  const multiGradNorm =
+    metricsMode() === "overview" && key === "optim/grad_norm" && (panel.metrics?.length ?? 0) > 1;
   // several agents in one section fan the same metric out: the agent tells the cards apart
-  const label = described ? described.label + (panel.tagAgent && described.agent ? ` · ${described.agent}` : "") : title;
-  const info = described ? `<span class="chart-info" data-tip="${paneTips.push(infoTipHtml(label, described.info, key)) - 1}">i</span>` : "";
+  const label = multiGradNorm
+    ? "grad norm (pre / post)"
+    : described
+      ? described.label + (panel.tagAgent && described.agent ? ` · ${described.agent}` : "")
+      : title;
+  const tipIdx = described
+    ? paneTips.push(
+        infoTipHtml(label, described.info, key, "", {
+          action: described.action,
+          allKeys: uniqueKeys,
+          rangeText: formatHealthRange(healthSpecFor(key)),
+        })
+      ) - 1
+    : null;
+  const info = tipIdx != null ? `<span class="chart-info" data-tip="${tipIdx}">i</span>` : "";
   card.innerHTML =
-    `<div class="chart-head" draggable="true"><div class="chart-title" title="${esc(title)}">${esc(label)}</div>${info}<div class="chart-last"></div></div>` +
+    `<div class="chart-head" draggable="true"><div class="chart-title" title="${esc(title)}">${esc(label)}</div>${info}<span class="chart-badge"></span><div class="chart-last"></div></div>` +
+    `<div class="chart-legend"></div>` +
     `<div class="rz rz-e" data-rz="x"></div><div class="rz rz-s" data-rz="y"></div>` +
     `<div class="rz rz-se" data-rz="xy" title="drag to resize all panes"></div>`;
   grid.appendChild(card);
@@ -2119,7 +2443,7 @@ function renderPanelCard(grid, panel, lazy = false) {
     persistPaneOrder(card.parentElement);
     dragCard = null;
   });
-  const entry = { card, u: null, series };
+  const entry = { card, u: null, series, label, key, uniqueKeys, described, tipIdx };
   state.metrics.charts.push(entry);
   if (!series.length) {
     const empty = document.createElement("div");
@@ -2161,15 +2485,180 @@ function applyPaneOrder(grid) {
     .forEach((c) => grid.appendChild(c));
 }
 
+function updateSectionHealth(sectionEl) {
+  if (!sectionEl) return;
+  const slot = sectionEl.querySelector(":scope > .eval-sec-title > .sec-health");
+  if (!slot) return;
+  const cards = [...sectionEl.querySelectorAll(":scope > .chart-grid > .chart-card")];
+  let nBad = 0;
+  let nWarn = 0;
+  for (const c of cards) {
+    if (c.classList.contains("health-bad")) nBad++;
+    else if (c.classList.contains("health-warn")) nWarn++;
+  }
+  const pills = [];
+  if (nBad) pills.push(`<span class="sec-pill health-bad">${nBad} alert</span>`);
+  if (nWarn) pills.push(`<span class="sec-pill health-warn">${nWarn} warn</span>`);
+  slot.innerHTML = pills.join("");
+}
+
+/* Shorten compared run names by stripping shared prefix/suffix segments
+   (e.g. verify-metrics-fullft-20261208 vs verify-metrics-lora-20261208 -> fullft / lora). */
+function distinctRunLabel(run, allRuns) {
+  if (allRuns.length < 2) return run.length > 16 ? `${run.slice(0, 14)}…` : run;
+  const split = allRuns.map((r) => r.split(/([-_/])/));
+  let pre = 0;
+  const minLen = Math.min(...split.map((p) => p.length));
+  while (pre < minLen - 1 && split.every((p) => p[pre] === split[0][pre])) pre++;
+  let suf = 0;
+  while (suf < minLen - pre - 1 && split.every((p) => p[p.length - 1 - suf] === split[0][split[0].length - 1 - suf])) suf++;
+  const parts = run.split(/([-_/])/);
+  const trimmed = parts.slice(pre, suf ? parts.length - suf : undefined).join("").replace(/^[-_/]+|[-_/]+$/g, "");
+  const out = trimmed || run;
+  return out.length > 18 ? `${out.slice(0, 16)}…` : out;
+}
+
+function renderChartLegend(entry, sevByMetaIdx) {
+  const legendEl = entry.card.querySelector(".chart-legend");
+  if (!legendEl) return;
+  const metas = entry.layout?.meta ?? [];
+  if (metas.length < 2) {
+    legendEl.innerHTML = "";
+    return;
+  }
+  const comparing = state.compare.runs.length > 0;
+  const allRuns = [...new Set(metas.map((m) => m.run))];
+  const distinctKeys = new Set(metas.map((m) => m.key));
+  if (comparing && distinctKeys.size > 1) {
+    // Group compactly by run: one clean line per run
+    const byRun = new Map();
+    metas.forEach((m, idx) => {
+      if (!byRun.has(m.run)) byRun.set(m.run, []);
+      byRun.get(m.run).push({ m, idx });
+    });
+    const rows = [];
+    for (const [run, items] of byRun.entries()) {
+      const shortRun = distinctRunLabel(run, allRuns);
+      const color = items[0].m.color;
+      const parts = items.map(({ m, idx }) => {
+        const lp = latestPoint(m.s?.points);
+        const sev = sevByMetaIdx.get(idx);
+        const cls = sev === "bad" ? " health-bad" : sev === "warn" ? " health-warn" : "";
+        return `<span class="cl-lbl">${esc(m.shortLabel)}</span> <span class="cl-val${cls}">${lp ? esc(fmtNum(lp.val)) : "—"}</span>`;
+      });
+      rows.push(
+        `<div class="cl-run-row"><span class="cl-sw" style="background:${color}"></span>` +
+          `<span class="cl-run-name" title="${esc(run)}">${esc(shortRun)}:</span> ${parts.join(" · ")}</div>`
+      );
+    }
+    legendEl.innerHTML = rows.join("");
+    return;
+  }
+  legendEl.innerHTML = metas
+    .map((m, idx) => {
+      const lp = latestPoint(m.s?.points);
+      const sev = sevByMetaIdx.get(idx);
+      const cls = sev === "bad" ? " health-bad" : sev === "warn" ? " health-warn" : "";
+      const text = comparing ? distinctRunLabel(m.run, allRuns) : m.shortLabel;
+      const swStyle = m.dashed ? `border-color:${m.color}` : `background:${m.color}`;
+      return (
+        `<span class="cl-item" title="${esc(comparing ? m.run : m.key)}">` +
+        `<span class="cl-sw${m.dashed ? " dashed" : ""}" style="${swStyle}"></span>` +
+        `<span class="cl-lbl">${esc(text)}</span>` +
+        `<span class="cl-val${cls}">${lp ? esc(fmtNum(lp.val)) : "—"}</span></span>`
+      );
+    })
+    .join("");
+}
+
 function updateChart(entry) {
   if (!entry.u) return;
   entry.u.setData(layoutData(entry.layout));
-  const last = entry.series[0]?.points;
-  if (last?.size) {
-    let maxX = -Infinity;
-    for (const x of last.keys()) if (x > maxX) maxX = x;
-    entry.card.querySelector(".chart-last").textContent = fmtNum(last.get(maxX));
+  const primaryRun = state.run;
+  const metas = entry.layout?.meta ?? [];
+  const isForkPanel = metas.some((m) => m.key === "entropy/fork_top20_mean");
+
+  // Evaluate health across primary run's series (worst-case severity wins)
+  const sevByMetaIdx = new Map();
+  let worstSev = null;
+  let worstInfo = null;
+  const rangeParts = [];
+  const seenRangeKeys = new Set();
+
+  metas.forEach((m, idx) => {
+    const lp = latestPoint(m.s?.points);
+    const skipHealth = isForkPanel && m.key === "entropy/all/mean";
+    const sev = !skipHealth && lp ? evalMetricHealth(m.key, lp.val) : null;
+    if (sev && (!primaryRun || m.run === primaryRun)) {
+      sevByMetaIdx.set(idx, sev);
+      if (healthRank(sev) > healthRank(worstSev)) {
+        worstSev = sev;
+        worstInfo = { m, lp, sev };
+      }
+    }
+    if (!skipHealth && !seenRangeKeys.has(m.key) && (!primaryRun || m.run === primaryRun)) {
+      const spec = healthSpecFor(m.key);
+      if (spec) {
+        seenRangeKeys.add(m.key);
+        const r = formatHealthRange(spec);
+        if (r) rangeParts.push(metas.length > 1 ? `${m.shortLabel}: ${r}` : r);
+      }
+    }
+  });
+
+  // Update single-series header latest value (hidden automatically when .has-legend is set)
+  const primaryPt = latestPoint(entry.series[0]?.points);
+  const lastEl = entry.card.querySelector(".chart-last");
+  if (lastEl && primaryPt) {
+    lastEl.textContent = fmtNum(primaryPt.val);
+    lastEl.classList.toggle("health-warn", worstSev === "warn");
+    lastEl.classList.toggle("health-bad", worstSev === "bad");
   }
+
+  // Persistent legend on multi-series / compare panels
+  renderChartLegend(entry, sevByMetaIdx);
+
+  // Calm healthy cards; highlight only WARN / ALERT with flat badge + zero-shift left accent bar
+  const badgeEl = entry.card.querySelector(".chart-badge");
+  entry.card.classList.toggle("health-warn", worstSev === "warn");
+  entry.card.classList.toggle("health-bad", worstSev === "bad");
+  if (badgeEl) {
+    badgeEl.classList.remove("health-warn", "health-bad");
+    if (worstSev === "bad") {
+      badgeEl.textContent = "alert";
+      badgeEl.classList.add("health-bad");
+    } else if (worstSev === "warn") {
+      badgeEl.textContent = "warn";
+      badgeEl.classList.add("health-warn");
+    } else {
+      badgeEl.textContent = "";
+    }
+  }
+
+  // Refresh live status + latest @ step inside the (i) tooltip
+  if (entry.tipIdx != null && entry.described) {
+    let statusHtml = "";
+    if (worstInfo) {
+      const icon = worstSev === "bad" ? "✕ 告警" : worstSev === "warn" ? "▲ 警惕" : "✓ 正常";
+      const cls = worstSev === "bad" ? "health-bad" : worstSev === "warn" ? "health-warn" : "health-ok";
+      const who = metas.length > 1 ? `${worstInfo.m.shortLabel} = ` : "";
+      statusHtml =
+        `<div class="tip-status ${cls}"><span>${icon}</span>` +
+        `<span>${esc(who)}${esc(fmtNum(worstInfo.lp.val))} @ step ${esc(worstInfo.lp.step)}</span></div>`;
+    } else if (primaryPt) {
+      statusHtml =
+        `<div class="tip-status"><span>当前值</span>` +
+        `<span>${esc(fmtNum(primaryPt.val))} @ step ${esc(primaryPt.step)}</span></div>`;
+    }
+    paneTips[entry.tipIdx] = infoTipHtml(entry.label, entry.described.info, entry.key, "", {
+      statusHtml,
+      rangeText: rangeParts.join(" ｜ "),
+      action: entry.described.action,
+      allKeys: entry.uniqueKeys,
+    });
+  }
+
+  updateSectionHealth(entry.card.closest(".section"));
 }
 
 function updateCharts(touched = null) {
@@ -2186,8 +2675,10 @@ function addSection(body, name, count, display = name) {
   const div = document.createElement(flat ? "div" : "details");
   div.className = flat ? "section eval-sec" : "section";
   div.dataset.name = name;
-  if (flat) div.innerHTML = `<div class="eval-sec-title">${esc(display)}</div>`;
-  else {
+  if (flat) {
+    const sub = SECTION_SUBTITLES[name] ? `<span class="sec-sub">${esc(SECTION_SUBTITLES[name])}</span>` : "";
+    div.innerHTML = `<div class="eval-sec-title"><span>${esc(display)}</span>${sub}<span class="sec-health"></span></div>`;
+  } else {
     // an active search auto-expands sections so hits are visible; the persisted
     // collapse state comes back when the query clears
     div.open = activeFilter ? true : !state.metrics.collapsedSections.has(name);
