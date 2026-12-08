@@ -58,3 +58,24 @@ def test_augment_tinker_metric_row_sets_effective_and_all_reward_and_preserves_c
     assert modern["entropy/all/mean"] == 0.6
     assert modern["mismatch_kl/all/mean"] == 0.001
     assert modern["kl_ent_ratio/mean"] == 0.001 / 0.6
+
+
+def test_bare_tinker_run_exposes_config_and_fingerprint(tmp_path: Path, monkeypatch) -> None:
+    import json
+    from prime_rl.dashboard import server
+
+    run = tmp_path / "tinker_run"
+    run.mkdir()
+    (run / "metrics.jsonl").write_text('{"step": 0}\n')
+    (run / "config.json").write_text('{"model_name": "Qwen/Qwen3-1.7B", "seed": 42}\n')
+    (run / "run_fingerprint.json").write_text('{"git": {"sha": "abc123"}}\n')
+
+    monkeypatch.setattr(server, "output_dirs", [tmp_path])
+    monkeypatch.setattr(server, "isolated", True)
+
+    listing = server.list_configs("tinker_run")
+    assert listing["files"] == ["resolved"]
+    resolved = server.read_config("tinker_run", "resolved")
+    doc = json.loads(resolved["content"])
+    assert doc["config"]["model_name"] == "Qwen/Qwen3-1.7B"
+    assert doc["run_fingerprint"]["git"]["sha"] == "abc123"

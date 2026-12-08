@@ -442,6 +442,7 @@ const COMMON_METRICS = ["effective/num_turns/mean", "effective/num_total_tokens/
 const COMMON_REGEXES = ["effective/[^/]+/is_truncated/mean", "all/[^/]+/is_timeout/mean", "all/[^/]+/has_error/mean"];
 const STABILITY_METRICS = ["optim/grad_norm", "entropy/all/mean", "mismatch_kl/all/mean", "kl_ent_ratio/mean"];
 const MISMATCH_IS_PANELS = [
+  ["mismatch_kl/tim_substep0"],
   ["is/token_mult_prob_error"],
   ["is/log_ratio_abs_max", "is/log_ratio_abs_p99"],
   ["is/ess_ratio"],
@@ -471,7 +472,7 @@ const OPTIMIZER_WEIGHT_PANELS = [
 ];
 const REPRO_GROUP_PANELS = [
   ["repro/group_unique_response_frac"],
-  ["repro/logprob_exact_match_frac"],
+  ["repro/logprob_exact_match_frac", "repro/tim_substep0_exact_match_frac"],
   ["env/all/by_group/frac_mixed", "env/all/by_group/frac_all_good", "env/all/by_group/frac_all_bad"],
   ["env/all/ac_tokens_correct_mean", "env/all/ac_tokens_wrong_mean"],
   ["env/all/len_wrong_over_correct"],
@@ -1574,6 +1575,8 @@ const PANEL_INFO = [
   ["is/log_ratio_abs_max", "|Δlogp| tail (max / p99)", "worst-case and p99 per-token |log π_train - log π_sample| (catches toxic tail outliers)"],
   ["is/ess_ratio", "IS ESS ratio", "normalized importance-sampling effective sample size (healthy > 0.7, failure < 0.3)"],
   ["is/kl_k3_over_k2", "KL k3 / k2 tail ratio", "ratio of Schulman k3 to k2 KL (> 2.0 warns of heavy-tailed exp(Δlogp) blowup)"],
+  ["kl_ent_ratio/mean", "KL / entropy ratio", "ratio of mismatch KL to policy entropy (warn > 0.1)"],
+  ["mismatch_kl/tim_substep0", "pure TIM (substep 0)", "substep-0 k3 mismatch KL on exact rollout weights before any optimizer step"],
   ["is/ppl_ratio", "PPL ratio (train / sample)", "exp(-mean(Δlogp)); measures systematic sharpness/temperature mismatch (ideal = 1.0)"],
   ["is/chi2_token", "IS χ² divergence", "token-level and sequence-level χ² importance-weight variance (warn > 0.5)"],
   ["is/veto_seq_frac", "veto sequence rate", "fraction of sequences with catastrophic token ratio (< 1e-4 or > 1e4)"],
@@ -1583,6 +1586,8 @@ const PANEL_INFO = [
   ["env/all/ac_tokens_correct_mean", "Dr.GRPO length (correct vs wrong)", "mean action tokens on correct vs wrong episodes (catches length-normalization bias)"],
   ["env/all/len_wrong_over_correct", "wrong / correct length ratio", "ratio of wrong-episode length to correct-episode length (> 1.6 warns of verbosity bias)"],
   ["env/all/frac_truncated", "truncation / loop / idle rates", "episode truncation rate, 8-gram repetition loop rate, and multi-turn idle-turn rate"],
+  ["env/all/repeat_8gram_frac", "truncation / loop / idle rates", "episode truncation rate, 8-gram repetition loop rate, and multi-turn idle-turn rate"],
+  ["env/all/idle_turn_frac", "truncation / loop / idle rates", "episode truncation rate, 8-gram repetition loop rate, and multi-turn idle-turn rate"],
   ["env/all/loss_mask_ratio", "assistant loss mask ratio", "fraction of total context tokens belonging to assistant actions (catches TITO mask leaks)"],
   ["perf/tokens_per_sec", "throughput (tok/s)", "total tokens/s and action tokens/s across the full step"],
   ["time/sampling_straggler_ratio", "sampling straggler ratio", "max / mean group sampling time (flags long-tail rollout bubbles)"],
@@ -1857,6 +1862,26 @@ function fmtAxis(v) {
   return String(+v.toPrecision(2));
 }
 
+/* Prevent duplicate tick labels on narrow-range series (e.g. param_norm 3308.5..3308.8
+   or ppl_ratio 1.00..1.03) by adapting decimal precision to the tick spacing. */
+function fmtAxisTicks(vals) {
+  const labels = vals.map(fmtAxis);
+  const finite = vals.filter((v) => v != null && Number.isFinite(v));
+  if (finite.length < 2) return labels;
+  const nonEmpty = labels.filter((s) => s !== "");
+  if (new Set(nonEmpty).size === nonEmpty.length) return labels;
+  let minStep = Infinity;
+  for (let i = 1; i < finite.length; i++) {
+    const d = Math.abs(finite[i] - finite[i - 1]);
+    if (d > 0 && d < minStep) minStep = d;
+  }
+  if (!Number.isFinite(minStep) || minStep <= 0) return labels;
+  const maxAbs = Math.max(...finite.map(Math.abs));
+  if (maxAbs >= 1e5 || (maxAbs > 0 && maxAbs < 1e-3)) return labels;
+  const decimals = Math.max(0, Math.min(4, Math.ceil(-Math.log10(minStep))));
+  return vals.map((v) => (v == null ? "" : v === 0 ? "0" : v.toFixed(decimals)));
+}
+
 function fmtTickDur(secs) {
   if (secs == null) return "";
   if (secs < 60) return `${Math.round(secs)}s`;
@@ -1997,8 +2022,26 @@ function makeChart(el, layout, width, timeAxis = false) {
       height: chartHeight(),
       padding: [10, 12, 0, 0],
       cursor: { points: { show: false }, drag: { x: true, y: false } },
-      scales: { x: { time: false } },
-      axes: [xAxis, { ...axis, size: 54, values: (u, vals) => vals.map(fmtAxis) }],
+      scales: {
+        x: {
+          time: false,
+          range: (u, min, max) => {
+            if (min == null || max == null) return [min, max];
+            if (!timeAxis && min === max) {
+              const hi = Math.max(min + 1, state.metrics.maxStep ?? min + 1);
+              return [Math.min(0, min), hi];
+            }
+            return [min, max];
+          },
+        },
+        y: {
+          range: (u, min, max) => {
+            if (min === 0 && max === 0) return [0, 1];
+            return uPlot.rangeNum(min, max, 0.1, true);
+          },
+        },
+      },
+      axes: [xAxis, { ...axis, size: 54, values: (u, vals) => fmtAxisTicks(vals) }],
       legend: { show: false },
       bands: layout.bands,
       plugins: [tooltipPlugin(layout.meta, timeAxis, layout.uSeries[0].label), unzoomPlugin()],

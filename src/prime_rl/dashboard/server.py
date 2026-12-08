@@ -553,7 +553,10 @@ def list_configs(run: str, attempt: str = "latest") -> dict:
     run_dir = get_run_dir(run)
     configs_dir, attempt_num = config_attempt_dir(run_dir, attempt)
     files = sorted((p.name for p in configs_dir.glob("*.toml")), key=config_rank) if configs_dir.is_dir() else []
-    if any(resolved_config_dir(run_dir, attempt).rglob("*.json")):
+    has_resolved = any(resolved_config_dir(run_dir, attempt).rglob("*.json"))
+    if not has_resolved and not configs_dir.is_dir():
+        has_resolved = any((run_dir / name).is_file() for name in ("config.json", "run_fingerprint.json"))
+    if has_resolved:
         files.append("resolved")
     if (configs_dir / "command.txt").is_file():
         files.append("command.txt")
@@ -567,6 +570,11 @@ def read_config(run: str, file: str, attempt: str = "latest") -> dict:
         base = resolved_config_dir(run_dir, attempt)
         names = sorted((str(p.relative_to(base).with_suffix("")) for p in base.rglob("*.json")), key=config_rank)
         doc = {name: read_json(base / f"{name}.json") for name in names}
+        if not doc and not (run_dir / "configs").is_dir():
+            for name in ("config", "run_fingerprint"):
+                p = run_dir / f"{name}.json"
+                if p.is_file():
+                    doc[name] = read_json(p)
         return {"file": file, "content": orjson.dumps(doc).decode()}
     configs_dir, _ = config_attempt_dir(run_dir, attempt)
     path = safe_child(configs_dir, file, suffix=".txt" if file == "command.txt" else ".toml")
