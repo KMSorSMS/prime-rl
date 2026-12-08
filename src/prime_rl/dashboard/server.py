@@ -632,11 +632,12 @@ def _augment_tinker_metric_row(row: dict, scope: str) -> dict:
     keeps every key it was logged with, and the metrics tab still lists them.
 
     Prime-RL splits a batch into "effective" (error-free, trainable) and "all"
-    traces; the cookbook logs one aggregate per env. Reward therefore lands on
-    the "all" panel only, and turns/tokens land on both names so the number the
-    effective panel shows is at least not mislabelled in the metrics tab."""
+    traces; the cookbook logs one aggregate per env. Reward, turns, and tokens
+    therefore land on both names so the overview headline reward tile and
+    effective panels render cleanly for Tinker runs."""
     reward = row.get("env/all/reward/total")
     if isinstance(reward, (int, float)):
+        row.setdefault(f"{scope}/effective/agent/reward/mean", reward)
         row.setdefault(f"{scope}/all/agent/reward/mean", reward)
     turns = row.get("env/all/turns_per_episode")
     if isinstance(turns, (int, float)):
