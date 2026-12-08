@@ -1878,7 +1878,9 @@ function fmtAxisTicks(vals) {
   if (!Number.isFinite(minStep) || minStep <= 0) return labels;
   const maxAbs = Math.max(...finite.map(Math.abs));
   if (maxAbs >= 1e5 || (maxAbs > 0 && maxAbs < 1e-3)) return labels;
-  const decimals = Math.max(0, Math.min(4, Math.ceil(-Math.log10(minStep))));
+  const intDigits = maxAbs >= 1 ? Math.floor(Math.log10(maxAbs)) + 1 : 1;
+  const maxDecimalsForWidth = Math.max(0, 7 - intDigits);
+  const decimals = Math.max(0, Math.min(4, maxDecimalsForWidth, Math.ceil(-Math.log10(minStep))));
   return vals.map((v) => (v == null ? "" : v === 0 ? "0" : v.toFixed(decimals)));
 }
 
@@ -2026,10 +2028,11 @@ function makeChart(el, layout, width, timeAxis = false) {
         x: {
           time: false,
           range: (u, min, max) => {
-            if (min == null || max == null) return [min, max];
-            if (!timeAxis && min === max) {
-              const hi = Math.max(min + 1, state.metrics.maxStep ?? min + 1);
-              return [Math.min(0, min), hi];
+            const xs = u.data?.[0];
+            if (!timeAxis && xs && xs.length === 1 && xs[0] != null) {
+              const x0 = xs[0];
+              const hi = Math.max(x0 + 1, state.metrics.maxStep ?? x0 + 1);
+              return [Math.min(0, x0), hi];
             }
             return [min, max];
           },
@@ -2041,7 +2044,7 @@ function makeChart(el, layout, width, timeAxis = false) {
           },
         },
       },
-      axes: [xAxis, { ...axis, size: 54, values: (u, vals) => fmtAxisTicks(vals) }],
+      axes: [xAxis, { ...axis, size: 64, values: (u, vals) => fmtAxisTicks(vals) }],
       legend: { show: false },
       bands: layout.bands,
       plugins: [tooltipPlugin(layout.meta, timeAxis, layout.uSeries[0].label), unzoomPlugin()],
