@@ -1712,13 +1712,13 @@ function buildSections(meta) {
 let activeFilter = null;
 
 const SECTION_SUBTITLES = {
-  stability: "核心稳定性：梯度范数、策略熵与训推 KL 偏移",
-  "mismatch & IS": "训推一致性（Trainer vs Sampler）、重要性采样尾部风险与策略漂移",
-  "policy & entropy": "优势分布、有效梯度占比、探索健康度与 PPO / GSPO 裁剪动态",
-  "optimizer & weights": "学习率、梯度裁剪、相对更新幅度、Logit 稳定性与 AdamW / LoRA 健康度",
-  "reproducibility & groups": "采样多样性、可训练分组占比、格式合规、长度偏置与截断/循环率",
-  "async & staleness": "异步 RL 陈旧度（在途/排队滞后）、跨版本混杂与产销气泡",
-  performance: "单步分段耗时（采样 vs 训练）、Token 吞吐与慢轨迹长尾木桶效应",
+  stability: "核心稳定性：梯度大小、策略随机度（熵）与训推概率偏移",
+  "mismatch & IS": "训推一致性（训练端 vs 推理端）、IS 重要性采样纠偏风险与策略漂移",
+  "policy & entropy": "优势分布、有效梯度占比、思考探索活力与 PPO / GSPO 更新裁剪",
+  "optimizer & weights": "学习率、梯度裁剪、相对更新步幅、Logit 稳定性与 AdamW / LoRA 体检",
+  "reproducibility & groups": "采样多样性、GRPO 有效对比组占比、格式合规、长度偏置与截断/死循环",
+  "async & staleness": "异步 RL 权重滞后（在途/排队陈旧度）、跨版本混杂与产销气泡",
+  performance: "单步分段耗时（采样 vs 训练）、吞吐速度与最慢轨迹长尾拖累",
 };
 
 /* Short 3–7 char legend labels for multi-series cards so 3 items fit on one line. */
@@ -1785,63 +1785,65 @@ function shortSeriesLabel(key, fallback) {
 }
 
 /* Empirically vetted health thresholds (cross-checked against real Qwen3 GPU runs).
-   dir: "high" (warn/bad when >=), "low" (warn/bad when <=), "band" (outside [lo, hi]). */
+   dir: "high" (warn/bad when >=), "low" (warn/bad when <=), "band" (outside [lo, hi]).
+   mode: "spike" (evaluate over trailing 20-step P90 / hit-count so bursts aren't hidden by one calm latest step)
+         "trend" (default: evaluate over trailing 5-step median to smooth single-step noise). */
 const METRIC_HEALTH = {
-  "mismatch_kl/all/mean": { dir: "high", ideal: 0, warn: 0.01, bad: 0.05 },
-  "mismatch_kl/tim_substep0": { dir: "high", ideal: 0, warn: 0.005, bad: 0.02 },
-  "optim/kl_sample_train_v2": { dir: "high", ideal: 0, warn: 0.01, bad: 0.05 },
-  "optim/kl_pre_post_v2": { dir: "high", ideal: 0, warn: 0.02, bad: 0.1 },
-  "kl_policy_base_k3": { dir: "high", ideal: 0, warn: 0.2, bad: 0.5 },
-  "adv/frac_zero": { dir: "high", ideal: 0, warn: 0.75, bad: 0.9 },
-  "batch/active_action_token_frac": { dir: "low", warn: 0.25, bad: 0.1 },
-  "optim/update_to_weight_ratio": { dir: "high", warn: 1e-3, bad: 1e-2 },
-  "env/all/has_boxed": { dir: "low", ideal: 1.0, warn: 0.7, bad: 0.4 },
-  "staleness/rollout/mean": { dir: "high", ideal: 0, warn: 4, bad: 16 },
-  "staleness/stale_drop_rate": { dir: "high", ideal: 0, warn: 0.05, bad: 0.2 },
-  "trainer/idle_ratio": { dir: "high", ideal: 0, warn: 0.2, bad: 0.5 },
-  "kl_ent_ratio/mean": { dir: "high", ideal: 0, warn: 0.05, bad: 0.15 },
-  "is/token_mult_prob_error": { dir: "high", ideal: 1.0, warn: 1.02, bad: 1.05 },
-  "is/log_ratio_abs_max": { dir: "high", warn: 2.5, bad: 5.0 },
-  "is/log_ratio_abs_p99": { dir: "high", warn: 0.3, bad: 1.0 },
-  "is/ess_ratio": { dir: "low", ideal: 1.0, warn: 0.5, bad: 0.3 },
-  "is/kl_k3_over_k2": { dir: "band", ideal: 1.0, warn: [0.5, 2.0], bad: [0.25, 5.0] },
-  "is/ppl_ratio": { dir: "band", ideal: 1.0, warn: [0.98, 1.02], bad: [0.95, 1.05] },
-  "is/chi2_token": { dir: "high", ideal: 0, warn: 0.5, bad: 1.0 },
-  "is/chi2_seq": { dir: "high", ideal: 0, warn: 2.0, bad: 10.0 },
-  "is/veto_seq_frac": { dir: "high", ideal: 0, warn: 0.005, bad: 0.02 },
-  "entropy/all/mean": { dir: "band", warn: [0.02, 1.5], bad: [0.008, 2.5] },
-  "entropy/fork_top20_mean": { dir: "low", warn: 0.08, bad: 0.03 },
-  "entropy/base_bot80_mean": { dir: "high", warn: 0.1, bad: 0.2 },
-  "entropy/fork_ratio": { dir: "low", warn: 5.0, bad: 2.0 },
-  "optim/entropy_cov": { dir: "high", ideal: 0, warn: 0.1, bad: 0.25 },
-  "optim/clipfrac": { dir: "high", warn: 0.15, bad: 0.3 },
-  "optim/clip_high_frac": { dir: "high", warn: 0.05, bad: 0.1 },
-  "optim/seq_clipfrac": { dir: "high", warn: 0.35, bad: 0.65 },
-  "optim/grad_clipped_frac": { dir: "high", ideal: 0, warn: 0.2, bad: 0.5 },
-  "optim/logit_max_abs": { dir: "high", warn: 85, bad: 120 },
-  "optim/adam_g2v_ratio": { dir: "high", ideal: 1.0, warn: 3.0, bad: 6.0 },
-  "optim/adam_rms_update": { dir: "high", warn: 1.05, bad: 1.5 },
-  "optim/adam_eps_dom_frac": { dir: "high", ideal: 0, warn: 0.25, bad: 0.5 },
-  "optim/lora_b_over_a_norm_ratio": { dir: "high", warn: 5.0, bad: 10.0 },
-  "optim/lora_effective_rank_util": { dir: "high", warn: 0.9, bad: 0.96 },
-  "optim/lora_stable_rank": { dir: "low", warn: 1.5, bad: 1.15 },
-  "repro/group_unique_response_frac": { dir: "low", ideal: 1.0, warn: 0.5, bad: 0.3 },
-  "repro/logprob_exact_match_frac": { dir: "low", warn: 0.25, bad: 0.05 },
-  "repro/tim_substep0_exact_match_frac": { dir: "low", warn: 0.25, bad: 0.05 },
-  "env/all/by_group/frac_mixed": { dir: "low", warn: 0.15, bad: 0.05 },
-  "env/all/len_wrong_over_correct": { dir: "high", ideal: 1.0, warn: 1.6, bad: 2.2 },
-  "env/all/frac_truncated": { dir: "high", ideal: 0, warn: 0.05, bad: 0.2 },
-  "env/all/repeat_8gram_frac": { dir: "high", ideal: 0, warn: 0.01, bad: 0.05 },
-  "env/all/idle_turn_frac": { dir: "high", ideal: 0, warn: 0.05, bad: 0.15 },
-  "env/all/loss_mask_ratio": { dir: "band", warn: [0.05, 0.92], bad: [0.01, 0.98] },
-  "time/sampling_straggler_ratio": { dir: "high", ideal: 1.0, warn: 2.0, bad: 2.5 },
+  "mismatch_kl/all/mean": { dir: "high", ideal: 0, warn: 0.01, bad: 0.05, mode: "trend" },
+  "mismatch_kl/tim_substep0": { dir: "high", ideal: 0, warn: 0.005, bad: 0.02, mode: "trend" },
+  "optim/kl_sample_train_v2": { dir: "high", ideal: 0, warn: 0.01, bad: 0.05, mode: "trend" },
+  "optim/kl_pre_post_v2": { dir: "high", ideal: 0, warn: 0.02, bad: 0.1, mode: "trend" },
+  "kl_policy_base_k3": { dir: "high", ideal: 0, warn: 0.2, bad: 0.5, mode: "trend" },
+  "adv/frac_zero": { dir: "high", ideal: 0, warn: 0.75, bad: 0.9, mode: "trend" },
+  "batch/active_action_token_frac": { dir: "low", warn: 0.25, bad: 0.1, mode: "trend" },
+  "optim/update_to_weight_ratio": { dir: "high", warn: 1e-3, bad: 1e-2, mode: "spike" },
+  "env/all/has_boxed": { dir: "low", ideal: 1.0, warn: 0.7, bad: 0.4, mode: "trend" },
+  "staleness/rollout/mean": { dir: "high", ideal: 0, warn: 4, bad: 16, mode: "trend" },
+  "staleness/stale_drop_rate": { dir: "high", ideal: 0, warn: 0.05, bad: 0.2, mode: "trend" },
+  "trainer/idle_ratio": { dir: "high", ideal: 0, warn: 0.2, bad: 0.5, mode: "trend" },
+  "kl_ent_ratio/mean": { dir: "high", ideal: 0, warn: 0.05, bad: 0.15, mode: "trend" },
+  "is/token_mult_prob_error": { dir: "high", ideal: 1.0, warn: 1.02, bad: 1.05, mode: "spike" },
+  "is/log_ratio_abs_max": { dir: "high", warn: 2.5, bad: 5.0, mode: "spike" },
+  "is/log_ratio_abs_p99": { dir: "high", warn: 0.3, bad: 1.0, mode: "spike" },
+  "is/ess_ratio": { dir: "low", ideal: 1.0, warn: 0.5, bad: 0.3, mode: "trend" },
+  "is/kl_k3_over_k2": { dir: "band", ideal: 1.0, warn: [0.5, 2.0], bad: [0.25, 5.0], mode: "spike" },
+  "is/ppl_ratio": { dir: "band", ideal: 1.0, warn: [0.98, 1.02], bad: [0.95, 1.05], mode: "trend" },
+  "is/chi2_token": { dir: "high", ideal: 0, warn: 0.5, bad: 1.0, mode: "spike" },
+  "is/chi2_seq": { dir: "high", ideal: 0, warn: 2.0, bad: 10.0, mode: "spike" },
+  "is/veto_seq_frac": { dir: "high", ideal: 0, warn: 0.005, bad: 0.02, mode: "spike" },
+  "entropy/all/mean": { dir: "band", warn: [0.02, 1.5], bad: [0.008, 2.5], mode: "trend" },
+  "entropy/fork_top20_mean": { dir: "low", warn: 0.08, bad: 0.03, mode: "trend" },
+  "entropy/base_bot80_mean": { dir: "high", warn: 0.1, bad: 0.2, mode: "trend" },
+  "entropy/fork_ratio": { dir: "low", warn: 5.0, bad: 2.0, mode: "trend" },
+  "optim/entropy_cov": { dir: "high", ideal: 0, warn: 0.1, bad: 0.25, mode: "trend" },
+  "optim/clipfrac": { dir: "high", warn: 0.15, bad: 0.3, mode: "trend" },
+  "optim/clip_high_frac": { dir: "high", warn: 0.05, bad: 0.1, mode: "trend" },
+  "optim/seq_clipfrac": { dir: "high", warn: 0.35, bad: 0.65, mode: "trend" },
+  "optim/grad_clipped_frac": { dir: "high", ideal: 0, warn: 0.2, bad: 0.5, mode: "trend" },
+  "optim/logit_max_abs": { dir: "high", warn: 85, bad: 120, mode: "spike" },
+  "optim/adam_g2v_ratio": { dir: "high", ideal: 1.0, warn: 3.0, bad: 6.0, mode: "trend" },
+  "optim/adam_rms_update": { dir: "high", warn: 1.05, bad: 1.5, mode: "trend" },
+  "optim/adam_eps_dom_frac": { dir: "high", ideal: 0, warn: 0.25, bad: 0.5, mode: "trend" },
+  "optim/lora_b_over_a_norm_ratio": { dir: "high", warn: 5.0, bad: 10.0, mode: "trend" },
+  "optim/lora_effective_rank_util": { dir: "high", warn: 0.9, bad: 0.96, mode: "trend" },
+  "optim/lora_stable_rank": { dir: "low", warn: 1.5, bad: 1.15, mode: "trend" },
+  "repro/group_unique_response_frac": { dir: "low", ideal: 1.0, warn: 0.5, bad: 0.3, mode: "trend" },
+  "repro/logprob_exact_match_frac": { dir: "low", warn: 0.25, bad: 0.05, mode: "trend" },
+  "repro/tim_substep0_exact_match_frac": { dir: "low", warn: 0.25, bad: 0.05, mode: "trend" },
+  "env/all/by_group/frac_mixed": { dir: "low", warn: 0.15, bad: 0.05, mode: "trend" },
+  "env/all/len_wrong_over_correct": { dir: "high", ideal: 1.0, warn: 1.6, bad: 2.2, mode: "trend" },
+  "env/all/frac_truncated": { dir: "high", ideal: 0, warn: 0.05, bad: 0.2, mode: "trend" },
+  "env/all/repeat_8gram_frac": { dir: "high", ideal: 0, warn: 0.01, bad: 0.05, mode: "spike" },
+  "env/all/idle_turn_frac": { dir: "high", ideal: 0, warn: 0.05, bad: 0.15, mode: "trend" },
+  "env/all/loss_mask_ratio": { dir: "band", warn: [0.05, 0.92], bad: [0.01, 0.98], mode: "trend" },
+  "time/sampling_straggler_ratio": { dir: "high", ideal: 1.0, warn: 2.0, bad: 2.5, mode: "spike" },
 };
 
 function healthSpecFor(key) {
   if (METRIC_HEALTH[key]) return METRIC_HEALTH[key];
   if (/\/is_truncated\/mean$/.test(key)) return METRIC_HEALTH["env/all/frac_truncated"];
-  if (/\/has_error\/mean$/.test(key)) return { dir: "high", ideal: 0, warn: 0.005, bad: 0.05 };
-  if (/\/is_timeout\/mean$/.test(key)) return { dir: "high", ideal: 0, warn: 0.01, bad: 0.05 };
+  if (/\/has_error\/mean$/.test(key)) return { dir: "high", ideal: 0, warn: 0.005, bad: 0.05, mode: "spike" };
+  if (/\/is_timeout\/mean$/.test(key)) return { dir: "high", ideal: 0, warn: 0.01, bad: 0.05, mode: "spike" };
   return null;
 }
 
@@ -1868,6 +1870,109 @@ function evalMetricHealth(key, val) {
 
 function healthRank(level) {
   return level === "bad" ? 2 : level === "warn" ? 1 : level === "ok" ? 0 : -1;
+}
+
+/* Larger score means farther in the bad direction for this metric spec. */
+function deviationScore(spec, val) {
+  if (spec.dir === "high") return val;
+  if (spec.dir === "low") return -val;
+  if (spec.dir === "band") {
+    const center = spec.ideal ?? (spec.warn ? (spec.warn[0] + spec.warn[1]) / 2 : 0);
+    if (spec.bad) {
+      if (val <= spec.bad[0]) return 1e6 + (spec.bad[0] - val);
+      if (val >= spec.bad[1]) return 1e6 + (val - spec.bad[1]);
+    }
+    if (spec.warn) {
+      if (val <= spec.warn[0]) return 1e3 + (spec.warn[0] - val);
+      if (val >= spec.warn[1]) return 1e3 + (val - spec.warn[1]);
+    }
+    return Math.abs(val - center);
+  }
+  return 0;
+}
+
+/* Sliding-window health evaluation:
+   - "spike" metrics: trailing 20-step P90 + bad/warn hit counts so recurring bursts never hide behind one calm latest step,
+     while early warm-up glitches auto-heal after 20 clean steps.
+   - "trend" metrics: trailing 5-step median to smooth single-step sampling jitter.
+   Also computes all-time worst point & breach count for the (i) tooltip breakdown. */
+function evalSeriesHealth(key, points) {
+  const spec = healthSpecFor(key);
+  if (!spec || !points?.size) return null;
+  const pts = [];
+  for (const [step, val] of points.entries()) {
+    if (val != null && Number.isFinite(val)) pts.push({ step, val });
+  }
+  if (!pts.length) return null;
+  pts.sort((a, b) => a.step - b.step);
+  const latest = pts[pts.length - 1];
+  const latestSev = evalMetricHealth(key, latest.val);
+
+  let worstPt = pts[0];
+  let worstPtSev = evalMetricHealth(key, worstPt.val);
+  let worstScore = deviationScore(spec, worstPt.val);
+  let allBad = 0;
+  let allWarn = 0;
+  for (const pt of pts) {
+    const s = evalMetricHealth(key, pt.val);
+    if (s === "bad") allBad++;
+    if (s === "bad" || s === "warn") allWarn++;
+    const sc = deviationScore(spec, pt.val);
+    if (healthRank(s) > healthRank(worstPtSev) || (s === worstPtSev && sc > worstScore)) {
+      worstPt = pt;
+      worstPtSev = s;
+      worstScore = sc;
+    }
+  }
+
+  const isSpike = spec.mode === "spike";
+  const winSize = isSpike ? 20 : 5;
+  const win = pts.slice(-winSize);
+  const winN = win.length;
+  let winBad = 0;
+  let winWarn = 0;
+  for (const pt of win) {
+    const s = evalMetricHealth(key, pt.val);
+    if (s === "bad") winBad++;
+    if (s === "bad" || s === "warn") winWarn++;
+  }
+
+  let sev;
+  let winStat;
+  let winLabel;
+  if (isSpike) {
+    const byBad = [...win].sort((a, b) => deviationScore(spec, a.val) - deviationScore(spec, b.val));
+    const p90Idx = Math.min(winN - 1, Math.ceil(0.9 * winN) - 1);
+    winStat = byBad[p90Idx].val;
+    const p90Sev = evalMetricHealth(key, winStat);
+    if (p90Sev === "bad" || (winN >= 4 && winBad >= Math.ceil(0.15 * winN))) sev = "bad";
+    else if (winBad >= 1 || p90Sev === "warn" || (winN >= 4 && winWarn >= Math.ceil(0.2 * winN))) sev = "warn";
+    else sev = "ok";
+    winLabel = `近 ${winN} 步`;
+  } else {
+    const sortedVals = win.map((p) => p.val).sort((a, b) => a - b);
+    winStat = sortedVals[Math.floor(winN / 2)];
+    sev = evalMetricHealth(key, winStat);
+    winLabel = winN > 1 ? `近 ${winN} 步中位数` : "当前";
+  }
+
+  return {
+    spec,
+    mode: isSpike ? "spike" : "trend",
+    sev,
+    latest,
+    latestSev,
+    totalN: pts.length,
+    winN,
+    winBad,
+    winWarn,
+    winStat,
+    winLabel,
+    worstPt,
+    worstPtSev,
+    allBad,
+    allWarn,
+  };
 }
 
 function formatHealthRange(spec) {
@@ -1902,105 +2007,105 @@ function latestPoint(points) {
    Tuple: [pattern, plainLabel, whatDesc, actionHint?]
    Group 1 of a pattern is the agent (or the validation set), `$k` the k of avg@k / pass@k */
 const PANEL_INFO = [
-  [/\/effective\/([^/]+)\/reward\/mean$/, "mean reward", "有效样本（无报错）的平均奖励，衡量策略是否真正在学好。", "若长期平台期或下跌，结合 group outcome mix、entropy 和 KL 排查。"],
-  [/\/all\/([^/]+)\/reward\/mean$/, "mean reward (all)", "全量样本的平均奖励（报错样本按 0 计），与有效奖励对比可看出环境故障拖累。", "若明显低于 mean reward，说明有环境报错或超时。"],
-  [/\/all\/([^/]+)\/avg@(\d+)$/, "avg@$k", "每道题采样 $k 次的平均得分（报错样本按 0 计），再对全部测试题取均值。"],
-  [/\/effective\/([^/]+)\/avg@(\d+)$/, "avg@$k (effective)", "每道题采样 $k 次的有效平均得分（剔除环境报错样本），衡量稳定单次能力。"],
-  [/\/effective\/([^/]+)\/pass@(\d+)$/, "pass@$k", "每道题采样 $k 次里至少做对 1 次的无偏估计比例，衡量模型解题上限。与 avg@k 对照可判断是否“只收敛不拓边界”。"],
+  [/\/effective\/([^/]+)\/reward\/mean$/, "mean reward", "有效样本（排除环境报错）的平均得分，直接反映模型有没有越学越强。", "若长期平台期或下滑，联动排查：group outcome mix（还有没有混合组）、entropy（是否坍塌）和 log-prob gap tail（中后期是否高频尖峰）。"],
+  [/\/all\/([^/]+)\/reward\/mean$/, "mean reward (all)", "全部样本的平均得分（环境报错/超时按 0 分计），用来对比环境故障拖了多少后腿。", "若明显低于 mean reward，说明有环境报错或超时，优先排查推理/沙箱日志。"],
+  [/\/all\/([^/]+)\/avg@(\d+)$/, "avg@$k", "每道评测题独立采样 $k 次后的平均得分（报错按 0 分计），比单次采样更稳。", "看趋势是否随步数稳步上升。"],
+  [/\/effective\/([^/]+)\/avg@(\d+)$/, "avg@$k (effective)", "每道评测题独立采样 $k 次的有效平均得分（不含环境报错样本），衡量稳定单次能力。"],
+  [/\/effective\/([^/]+)\/pass@(\d+)$/, "pass@$k", "每道题采样 $k 次里「至少做对 1 次」的无偏估计比例，衡量模型解题能力上限。与 avg@$k 对照可判断是否“只收敛不拓边界”。"],
   [/\/all\/([^/]+)\/pass@(\d+)$/, "pass@$k (all)", "全量 $k 次采样至少答对 1 次的比例，衡量模型解题能力边界。"],
-  [/\/effective\/num_turns\/mean$/, "mean turns", "每条轨迹的平均交互轮数。"],
-  [/\/effective\/num_total_tokens\/mean$/, "mean tokens", "每条样本的平均总长度（Prompt + 生成回复）。"],
-  [/\/effective\/num_branches\/mean$/, "mean branches", "mean prefix branches per episode"],
-  [/\/effective\/([^/]+)\/is_truncated\/mean$/, "truncation rate", "触及 max_tokens 或最大轮数而被强制截断的轨迹比例。", "超过 20% 说明输出预算偏紧或模型出现冗长/复读。"],
-  [/\/all\/([^/]+)\/is_timeout\/mean$/, "timeout rate", "share of the batch's traces that hit a stage timeout"],
-  [/\/all\/([^/]+)\/has_error\/mean$/, "error rate", "share of the batch's traces that errored"],
-  [/\/all\/cancelled\/mean$/, "cancelled rate", "share of the eval's episodes the pipeline cancelled"],
-  ["optim/grad_norm", "grad norm", "单步反向传播后的全局梯度 L2 范数（注意 sum-loss 下数值与 batch token 数成正比）。", "关注相对基线的突然尖峰（>5× 中位数），比绝对值更有意义。"],
-  ["optim/grad_norm_max", "grad norm (max)", "多 substep 中最大的裁剪前梯度范数。"],
-  ["optim/post_clip_grad_norm", "post-clip grad norm", "梯度裁剪后的实际更新梯度范数。"],
-  ["optim/grad_clipped_frac", "grad clip hit rate", "触发 grad_clip_norm 梯度裁剪的 substep 比例。", "持续 >50% 说明学习率偏大或 loss 尺度过大；始终为 0 需确认是否开启了 grad_clip_norm。"],
-  ["optim/param_norm", "weight L2 norm", "所有可训练参数的全局 FP32 L2 范数，监控权重是否爆炸或漂移。", "正常应平滑缓慢变化；若单调陡升说明权重发散或需调大 weight decay。"],
-  ["optim/z_loss", "logit shift (z-loss)", "输出层 (logsumexp(logits))² 的均值，监控 Softmax Logit 整体漂移（OLMo 2 / PaLM）。", "不同预训练底座初始基线不同（Qwen3 约 1800~2000），重点盯是否相对 Step 0 成倍飙升。"],
-  ["optim/logit_max_abs", "max output |logit|", "词表输出 Logit 的最大绝对值。", ">85 接近 BF16 精度衰减区，>120 极易引发 softmax 溢出或 NaN。"],
-  ["optim/adam_g2v_ratio", "AdamW update health", "Full-FT AdamW 健康度：g/√v 衡量梯度的二阶矩是否过时（β₂ 滞后），rms(u) 是实际更新步长 RMS，ε-dom 是被 eps 主导的参数占比。", "若 g/√v 长期 >3 说明 β₂ 过慢跟不上策略变化；ε-dom >25% 说明梯度下溢或 eps 偏大。"],
-  ["optim/lora_b_over_a_norm_ratio", "LoRA B / A norm ratio", "LoRA 矩阵 ‖B‖ / ‖A‖ 的 Frobenius 范数比，反映低秩适配器学习进度。", "初始化 B=0，训练中应从 0 平滑爬升；若飙升 >5 说明 B 过度放大。"],
-  ["optim/lora_effective_rank_util", "LoRA rank usage", "LoRA 更新矩阵的谱秩诊断：eRank/r 为香农有效秩利用率，sRank 为稳定秩（r×r QR-SVD 精确计算）。", "eRank/r 长期 >0.90 说明 LoRA rank 可能吃满欠拟合；sRank 跌近 1.0 说明退化为秩-1。"],
-  ["optim/lr", "learning rate", "当前优化器步使用的学习率。"],
-  ["entropy/all/mean", "policy entropy", "策略输出分布的平均 Token 熵（单位 nat），衡量探索随机性。", "Instruct 模型做数学题起始约 0.03~0.1；若跌破 0.008 说明策略彻底坍塌丧失探索。"],
-  ["entropy/fork_top20_mean", "decision vs base entropy", "80/20 分叉熵拆解（Wang et al. NeurIPS 2025）：fork20 是最高熵 20% 关键决策词，bot80 是低熵 80% 常规连接词。", "RL 探索主要发生在 fork20；若 fork20 跌破 0.08 说明思考分支枯竭，bot80 >0.1 说明语言退化。"],
-  ["entropy/fork_ratio", "fork / base entropy", "关键决策词（top-20%）与常规词（bot-80%）的熵比值。", "比值应远大于 5；若跌近 1~2 说明分布变得均匀退化或胡言乱语。"],
-  ["optim/entropy_cov", "entropy collapse risk", "Token log 概率与 Advantage 的协方差 Cov(log π, A)（Cui et al. 2025 熵坍塌先验指标）。", "正常接近 0；持续显著为正（>0.1）预示高概率词不断获得正优势，即将发生熵坍塌。"],
-  ["optim/clipfrac", "PPO clip rate", "PPO/CISPO 重要性比率触发裁剪的 Token 占比，拆分为 total / high（上截断）/ low（下截断）。", "total >15% 或单边 high >5% 说明单步策略步子迈太大，建议调小 lr 或 num_substeps。"],
-  ["optim/seq_clipfrac", "seq clip rate (GSPO)", "序列级几何平均重要性比率触发裁剪的样本占比（Qwen3 GSPO）。", "比 token clip 更敏感；>35% 表示整条轨迹已显著偏离采样策略。"],
-  ["optim/sample_nll", "sample vs train NLL", "同一批轨迹在推理侧（sample）与训练侧（train）的平均负对数似然。", "两条曲线应紧贴；若明显分开说明训推不一致或单步策略偏移过大。"],
-  ["loss/sum", "policy loss (sum)", "当前步所有样本累加的策略损失（注意 PPO loss 符号可正可负，不一定单调下降）。", "重点看是否出现异常量级跳变或 NaN，而非追求单调变小。"],
-  ["mismatch_kl/all/mean", "train–infer KL", "全 batch 推理侧与训练侧的 k3 KL 散度（当 num_substeps > 1 时包含 substep 1+ 的策略更新偏移）。", "若此图偏高但 engine KL (substep 0) 很低，说明只是 PPO 步幅大，不是推理引擎 Bug。"],
-  ["mismatch_kl/tim_substep0", "engine KL (substep 0)", "仅在 substep 0（尚未执行参数更新、训推权重完全一致时）测得的纯数值 KL 散度（TIM）。", "最纯净的 SGLang ↔ Megatron 数值对齐体检：正常 <0.005；≥0.02 需查权重同步、量化或模板 Bug。"],
-  ["is/token_mult_prob_error", "token prob error", "每个 Token 的平均概率倍率误差 exp(|log π_train − log π_sample|)（NeMo-RL）。", "理想 1.0；>1.05 表示训推概率已有明显偏差（多 substep 下也会随策略更新上升）。"],
-  ["is/log_ratio_abs_max", "log-prob gap tail", "对比同一句话在“推理采样”与“训练反传”时算出的用词概率差距（对数差绝对值：0.3≈1.35倍，2.5≈12倍，5≈148倍）。p99 看 99% 用词的整体对齐度，max 专盯全批里偏差最大的那 1 个极端词。", "仅个别单步 max 出现尖峰（尤其是负尾 p_train ≪ p_sample，会被 PPO 下界裁剪掉）且 p99 < 0.3 时通常无碍；若 p99 持续升高或 ESS 跌落，需查权重同步、模板对齐或开启 MIS/TIS 防护。"],
-  ["optim/kl_sample_train_v2", "KL quadratic (v2)", "训练与采样 logprob 差的平方均值 0.5·E[(Δlogp)²]，避免一阶 KL 正负抵消掩盖真实偏移。", "应与 substep-0 KL 一起看；若 v2 明显大于 v1 说明双向波动剧烈。"],
-  ["optim/kl_pre_post_v1", "step policy shift (KL)", "单次参数更新前后（pre vs post）在同一批轨迹上的策略位移 KL（v1 一阶均值 / v2 二阶平方）。", "用来衡量这一步把模型改了多大；若 v2 持续 >0.05 说明单步步子迈太大，建议降 lr。"],
+  [/\/effective\/num_turns\/mean$/, "mean turns", "每条完整轨迹的平均对话/交互轮数（单轮数学题恒为 1）。"],
+  [/\/effective\/num_total_tokens\/mean$/, "mean tokens", "每条样本的平均总 Token 数（题目输入 + 模型思考与回答输出）。"],
+  [/\/effective\/num_branches\/mean$/, "mean branches", "每条轨迹的平均前缀分叉数（树搜索/多分支环境使用）。"],
+  [/\/effective\/([^/]+)\/is_truncated\/mean$/, "truncation rate", "回答顶到 max_tokens 上限或最大轮数而被强行掐断的比例。", "超过 20% 说明输出长度预算不够，或模型在 <think> 里反复兜圈；可调大 max_tokens 或去 Traces 按 tokens ↓ 抽查截断样本。"],
+  [/\/all\/([^/]+)\/is_timeout\/mean$/, "timeout rate", "该批次因单步超时被中断的轨迹占比。", "理想为 0；升高时检查推理引擎队列拥堵或工具执行超时。"],
+  [/\/all\/([^/]+)\/has_error\/mean$/, "error rate", "该批次因代码/环境异常报错的轨迹占比。", "理想为 0；非 0 时去 Logs 或 Traces 过滤 error 定位报错原因。"],
+  [/\/all\/cancelled\/mean$/, "cancelled rate", "评测流水线中途取消的样本占比。"],
+  ["optim/grad_norm", "grad norm", "单步反向传播算出的全模型梯度总大小（L2 范数；sum-loss 下数值随 batch 总词数线性变大）。", "绝对值大小受 batch 影响，重点看是否突然出现 >5× 中位数的尖峰，以及裁剪后（post）是否稳稳摁在 grad_clip_norm。"],
+  ["optim/grad_norm_max", "grad norm (max)", "本步多个微批次（substep）里裁剪前最大的那次梯度大小。"],
+  ["optim/post_clip_grad_norm", "post-clip grad norm", "经过 grad_clip_norm 梯度裁剪后，实际用来更新权重的梯度大小。"],
+  ["optim/grad_clipped_frac", "grad clip hit rate", "本步里触发了梯度裁剪（原梯度大于阈值被强行缩回）的小步占比。", "持续 >50% 说明原生梯度普遍大于裁剪阈值（Full-FT sum-loss 下若故意用 grad_clip_norm=1.0 兜底，触发 100% 属设计预期）；若恒为 0 需确认是否开启了裁剪。"],
+  ["optim/param_norm", "weight L2 norm", "全模型所有可训练参数的整体权重大小（FP32 L2 范数），用于监控参数是否发散或飘走。", "健康时应几乎是一条平缓直线；若单调陡升，说明权重在失控膨胀，需降 lr 或加 weight decay。"],
+  ["optim/z_loss", "logit shift (z-loss)", "输出层 logsumexp(logits)² 的均值，监控词表输出分数的整体漂移幅度。", "不同底座初始基线不同（如 Qwen3-4B 约 1800~2500），无需纠结绝对大小，重点看它是否相对 Step 0 成倍飙升。"],
+  ["optim/logit_max_abs", "max output |logit|", "模型输出词表里绝对值最大的那个原始打分（Logit）。", "超过 85 接近 BF16 浮点精度衰减区；超过 120 极易导致 Softmax 数值溢出或训练直接变 NaN。"],
+  ["optim/adam_g2v_ratio", "AdamW update health", "全量训练 AdamW 优化器的 3 项体检：g/√v 看「当前梯度」是不是远大于「历史平均梯度方差」（判断 β₂ 记忆是否滞后）；rms(u) 看实际每步改动权重的幅度；ε-dom 看有多少参数梯度太小掉进了防除零下限 eps。", "g/√v 理想约 1.0，长期 >3 说明分布剧变、β₂ 跟不上；ε-dom >25% 说明大量参数几乎没收到有效梯度或 eps 偏大。"],
+  ["optim/lora_b_over_a_norm_ratio", "LoRA B / A norm ratio", "LoRA 两个低秩矩阵的大小比 ‖B‖ / ‖A‖，反映适配器是否在正常学到增量。", "B 初始化为 0，训练中应从 0 平滑爬升；若飙到 >5 说明 B 过度放大，警惕过拟合或学习率偏高。"],
+  ["optim/lora_effective_rank_util", "LoRA rank usage", "LoRA 矩阵的秩利用率：eRank/r 看设置的 rank 用满了多少比例；sRank 看实际有效独立方向数。", "eRank/r 长期 >0.90 说明 LoRA rank 可能不够用（欠拟合，可调大 rank）；sRank 跌近 1.0 说明退化成单一方向。"],
+  ["optim/lr", "learning rate", "当前优化器步实际使用的学习率（含 warmup / decay 调度后的值）。"],
+  ["entropy/all/mean", "policy entropy", "模型生成词的平均随机度（熵，单位 nat）。数值越高说明候选词越多样，越低说明输出越确定。", "数学推理模型常见区间 0.03~0.35，随训练自然缓慢下降属正常收敛；若跌破 0.008 说明彻底变死板、丧失探索能力。"],
+  ["entropy/fork_top20_mean", "decision vs base entropy", "把所有词拆成「关键决策词」和「普通语法词」分别看随机度：fork20 是熵最高的 20% 词（决定解题思路转折的关键词），bot80 是熵最低的 80% 词（常规连接/语法词）。", "RL 真正的探索靠 fork20：若 fork20 跌破 0.08 说明思考分支枯竭；若 bot80 >0.1 说明连基础语言都开始胡言乱语。"],
+  ["entropy/fork_ratio", "fork / base entropy", "关键决策词（fork20）与普通语法词（bot80）的随机度比值。", "健康模型应远大于 5（该果断的地方果断、该思考的地方有分支）；跌近 1~2 说明分布退化或语言崩坏。"],
+  ["optim/entropy_cov", "entropy collapse risk", "熵坍塌先验预警：衡量「本来概率就高的词」是不是一直在拿正奖励（协方差 Cov(log π, A)）。", "正常接近 0；若持续显著为正（>0.1），说明模型不断强化高概率老套路，很快就会发生熵坍塌。"],
+  ["optim/clipfrac", "PPO clip rate", "PPO 更新时，因为新旧策略概率比（IS 纠偏权重）偏离过大而被裁剪拦住的词占比：total（总计）/ high（概率涨太快被拦）/ low（概率跌太快被拦）。", "温和区间 0.1%~5%；若 total >15% 或 high >5%，说明单步迈子太大，建议减小学习率 lr 或减少 num_substeps。"],
+  ["optim/seq_clipfrac", "seq clip rate (GSPO)", "按整条回复算几何平均概率比后，触发裁剪的轨迹占比（序列级 GSPO 视角）。", "比单词裁剪更敏感；超过 35% 说明整段回答已经明显偏离采样时的旧策略。"],
+  ["optim/sample_nll", "sample vs train NLL", "同一批回答在推理端（sample）和训练端（train）算出的平均负对数似然（越低表示模型越确定）。", "两条线应紧紧贴在一起；若明显拉开，说明训推两端算出的概率不一致或单步策略改太猛。"],
+  ["loss/sum", "policy loss (sum)", "当前步所有样本累加的 RL 策略损失（注意：PPO/GRPO 的 loss 可正可负，不像预训练那样追求单调下降）。", "只需确认没有突然量级暴涨或 NaN，不要拿它单调下降与否判断好坏。"],
+  ["mismatch_kl/all/mean", "train–infer KL", "整批数据上训练端与推理端的平均概率散度（KL）。注意：若开了 num_substeps > 1，里面会混入第 2 个小步权重更新后的正常策略变化。", "如果此图偏高，先看下一张 engine KL (substep 0)：若 substep 0 很低，说明只是单步更新步幅大，并非推理引擎 Bug。"],
+  ["mismatch_kl/tim_substep0", "engine KL (substep 0)", "在「参数还没更新、训推权重完全一致」的第 0 个微批次测出的纯数值误差（SGLang 推理 vs Megatron 训练）。", "最纯净的训推引擎体检指标：正常 <0.005；一旦 ≥0.02，必查权重同步、对话模板、精度设置或 RoPE/KV-Cache 对齐 Bug。"],
+  ["is/token_mult_prob_error", "token prob error", "IS（重要性采样纠偏）平均概率倍数误差：所有词的「训练概率 vs 采样概率」平均差了多少倍（理想 1.0）。", "注意它是均值，哪怕整批只有 1 颗极端坏词（差几千亿倍）也能把均值拉爆；飙升时立刻对照看 log-prob gap tail 和 extreme-ratio seqs。"],
+  ["is/log_ratio_abs_max", "log-prob gap tail", "IS（重要性采样纠偏，训练概率÷采样概率）的对数绝对差距 |ln(p_train/p_sample)|。倍数换算：0.3≈1.35倍，2.5≈12倍，5≈148倍。p99（紫线）看 99% 词的整体对齐，max（绿线）专抓全批最极端的那 1 颗词。", "重点看近 20 步是否高频冲破红线 5（不只看最后一步）。若 max 频频 ≥5 但 p99 <0.3，常发生在中后期低熵阶段：去 Metrics 搜 ^is/ratio_ 查是正向飙大（ratio_max）还是负向塌陷（ratio_min），可开启 MIS/TIS 屏蔽毒丸轨迹、降 lr 或取前序 ckpt。"],
+  ["optim/kl_sample_train_v2", "KL quadratic (v2)", "训练与采样对数概率差的平方均值 0.5·E[(Δlogp)²]，避免一阶正负相抵掩盖真实的双向波动。", "应与 substep-0 KL 一起看；若 v2 明显大于 v1 说明正负双向波动都很剧烈。"],
+  ["optim/kl_pre_post_v1", "step policy shift (KL)", "单次参数更新前后（pre vs post）在同一批轨迹上的策略位移 KL（v1 一阶均值 / v2 二阶平方）。", "衡量这一步把模型改了多大；若 v2 持续 >0.05 说明单步步子迈太大，建议降 lr。"],
   ["kl_policy_base", "policy vs base KL", "当前策略相对原始 Base 底座模型的漂移 KL（k1 均值 / k3 非负散度），纯监控不改变梯度。", "长期 Full-FT 若 k3 持续飙高（>0.5），需警惕语言退化、灾难遗忘或过拟合。"],
-  ["adv/frac_pos", "advantage sign mix", "全批 Token 中正优势（pos，奖励高于组均值）、负优势（neg）与零优势（zero，来自全对/全错组）的占比。", "zero >75% 说明大部分生成算力白跑了（零梯度），可考虑动态采样或换题库难度。"],
-  ["adv/std", "advantage std", "全批 Token 优势值的标准差，反映每步实际提供给策略梯度的信号强度。", "若跌近 0 说明组内已无区分度（全对或全错），策略基本停止学习。"],
-  ["batch/active_action_token_frac", "active grad token %", "真正带有非零优势（参与有效策略梯度更新）的生成 Token 占总生成 Token 的比例。", "比单纯看 mixed 组更直观反映 GPU 有效算力利用率；<25% 说明超过 3/4 采样未贡献梯度。"],
-  ["batch/active_action_tokens", "active vs total tokens", "本步参与非零梯度的有效生成 Token 数（active）与全部生成 Token 数（total）对比。", "两者差距越大，说明全对/全错的零梯度样本占比越高。"],
-  ["optim/update_to_weight_ratio", "update / weight ratio", "单步实际参数改变量与权重本身的范数比 ‖Δθ‖₂ / ‖θ‖₂（Pretrain / Full-FT 步长黄金尺）。", "Full-FT 稳态通常在 1e-5 ~ 1e-4 量级；若飙破 1e-3 说明学习率偏大或权重剧烈震荡。"],
+  ["adv/frac_pos", "advantage sign mix", "全批生成词中正优势（pos，答得比组平均好）、负优势（neg）与零优势（zero，来自全对/全错组）的占比。", "zero >75% 说明大部分生成算力白跑了（零梯度），可考虑动态采样或换题库难度。"],
+  ["adv/std", "advantage std", "全批生成词优势值的标准差，反映每步实际提供给策略梯度的信号强度。", "若跌近 0 说明组内已无区分度（全对或全错），策略基本停止学习。"],
+  ["batch/active_action_token_frac", "active grad token %", "真正带有非零优势（参与有效策略梯度更新）的生成词占总生成词的比例。", "比单纯看 mixed 组更直观反映 GPU 有效算力利用率；<25% 说明超过 3/4 采样未贡献梯度。"],
+  ["batch/active_action_tokens", "active vs total tokens", "本步参与非零梯度的有效生成词数（active）与全部生成词数（total）对比。", "两者差距越大，说明全对/全错的零梯度样本占比越高。"],
+  ["optim/update_to_weight_ratio", "update / weight ratio", "单步实际参数改变量与权重本身的范数比 ‖Δθ‖₂ / ‖θ‖₂（Full-FT 步长黄金尺）。", "Full-FT 稳态通常在 1e-5 ~ 1e-4 量级；若飙破 1e-3 说明学习率偏大或权重剧烈震荡。"],
   ["env/all/has_boxed", "format compliance", "回复中成功输出 \\boxed{} 最终答案格式的比例（衡量格式遵循与收尾完整度）。", "若明显低于预期，结合截断率判断是来不及写完还是格式指令未遵循。"],
   ["env/all/wo_obs_response_length", "pure assistant tokens", "多轮 Agent 场景下剔除环境/工具返回内容后的纯模型生成长度。", "避免长工具输出掩盖模型真实思考长度。"],
-  ["env/all/tito_session_mismatch_rate", "TITO prefix mismatch", "多轮训练时重新分词与采样 token ID 序列前缀不一致的比例（Token-In-Token-Out 体检）。", "理想严格为 0；一旦 >0 说明多轮 Chat Template 拼接有损，会直接破坏训推一致。"],
-  ["routing/ep_imbalance", "MoE routing health", "MoE 专家负载不均衡度（imbal）与门控置信度（conf）。", "imbal 持续升高说明专家坍塌，少数专家过载。"],
-  ["staleness/rollout/mean", "async rollout staleness", "异步 RL 中轨迹采样版本与当前训练权重版本的滞后步数（mean / max，及在途 flight / 排队 queue 拆解）。", "flight 高说明采样慢，queue 高说明训练消化慢；滞后过大将导致严重 off-policy 偏置。"],
-  ["staleness/token/mean", "async token staleness", "Token 级别的平均权重版本滞后，比轨迹级更细粒度反映流式异步偏离。", "数值越高说明单条长推理跨越了越多权重版本。"],
+  ["env/all/tito_session_mismatch_rate", "TITO prefix mismatch", "多轮训练时重新分词与采样 Token ID 序列前缀不一致的比例（Token-In-Token-Out 体检）。", "理想严格为 0；一旦 >0 说明多轮对话模板拼接有损，会直接破坏训推一致。"],
+  ["routing/ep_imbalance", "MoE routing health", "MoE 混合专家模型的负载不均衡度（imbal）与门控置信度（conf）。", "imbal 持续升高说明专家坍塌，少数专家过载。"],
+  ["staleness/rollout/mean", "async rollout staleness", "异步 RL 中轨迹采样权重版本与当前训练权重版本的滞后步数（mean / max，及在途 flight / 排队 queue 拆解）。", "flight 高说明采样慢，queue 高说明训练消化慢；滞后过大将导致严重 off-policy 偏置。"],
+  ["staleness/token/mean", "async token staleness", "词级别的平均权重版本滞后，比轨迹级更细粒度反映流式异步偏离。", "数值越高说明单条长推理跨越了越多权重版本。"],
   ["weight_version/mixed_version_ratio", "mixed-version seq %", "生成过程中跨越了多个权重版本的轨迹占比（流式权重热更新特有指标）。", "占比过高时需关注 IS 裁剪与 TIM 是否跟着恶化。"],
   ["staleness/stale_drop_rate", "stale sample drop %", "因超过最大允许陈旧度而被丢弃的样本占比。", ">5% 说明吞吐失衡且可能悄悄丢弃长推理样本（长度选择偏差）。"],
   ["trainer/idle_ratio", "trainer idle bubble", "异步训练器空等新数据的空闲时间占比。", "与 wait_for_policy 对照看，高空闲说明推理侧产能不足。"],
   ["time/sampling", "phase time (smpl/train)", "单步耗时拆解：推理采样耗时（sample）与训练+权重同步耗时（train）对比。", "一眼判断系统瓶颈在 SGLang 推理侧还是 Megatron 训练侧。"],
   ["perf/sample_tokens_per_sec", "smpl vs train tok/s", "推理采样阶段吞吐（sample）与训练阶段吞吐（train）分拆对比。", "用于精准定位哪一侧发生性能退化。"],
-  ["is/ess_ratio", "effective sample size", "重要性采样的归一化有效样本比例 ESS/N，反映梯度更新由多少比例的样本真正贡献。", "健康 >0.7；跌破 0.3 说明梯度几乎被极少数异常比率样本垄断。"],
-  ["is/kl_k3_over_k2", "KL tail skew (k3/k2)", "Schulman k3 与 k2 KL 估计量之比，双向探测重尾偏移（对称小偏移时严格等于 1.0）。", ">2.0 提示正尾爆炸（训练概率远高于采样）；<0.5 提示负尾重尾（训练概率远低于采样）。"],
-  ["kl_ent_ratio/mean", "KL / entropy ratio", "训推 KL 与策略熵之比（相对噪声信噪比）：同样 0.01 的 KL 在低熵策略上破坏力更大。", "健康 <0.05；>0.15 说明偏移量已占策略自身不确定性的很大比例。"],
-  ["is/ppl_ratio", "PPL ratio (train/smpl)", "训练侧与采样侧困惑度之比 exp(−mean(Δlogp))，探测系统性温度/锐度偏差。", "理想 1.0；持续偏离 0.98~1.02 说明存在系统性温度、RoPE 或 KV-Cache 精度偏差。"],
-  ["is/chi2_token", "IS weight variance (χ²)", "Token 级（token）与序列级（seq）的非负 Pearson 卡方重要性权重方差 E[(r−1)²]。", "直接对应重要性采样梯度方差；token >0.5 或 seq >2.0 说明方差偏大易震荡。"],
-  ["is/veto_seq_frac", "extreme-ratio seqs", "包含极端比率 Token（r < 1e-4 或 r > 1e4）的毒丸轨迹占比。", "理想为 0；只要 >0.5% 就强烈建议开启 Geo-Sequence MIS 屏蔽毒丸序列。"],
-  ["repro/group_unique_response_frac", "unique responses / grp", "同 Prompt 组内互不相同的回复占比，用于抓确定性模式下采样种子未区分导致的重复坍塌。", "健康 >0.5；若跌至 1/G 说明同组采样全一模一样，优势恒为 0 无法学习。"],
-  ["repro/logprob_exact_match_frac", "exact logprob match", "训推 logprob 几乎逐位一致（|Δlogp| < 1e-6）的 Token 占比（all 为全 batch，step0 为纯 substep 0）。", "确定性 L4 模式下监控回归的黄金指针；骤降意味着引擎或同步引入了非预期数值漂移。"],
-  ["env/all/by_group/frac_mixed", "group outcome mix", "Prompt 分组奖励结构：mixed（有对有错，唯一产生非零 GRPO 优势的组）、all-ok（全对）、all-bad（全错）。", "mixed <15% 说明大部分采样白跑了（零梯度）；all-ok 过高说明题太简单，all-bad 过高说明题太难。"],
-  ["env/all/ac_tokens_correct_mean", "response len (ok / bad)", "答对轨迹（correct）与答错轨迹（wrong）的平均生成长度对比（Dr.GRPO 长度偏置诊断）。", "若答错轨迹持续远长于答对轨迹，警惕标准 GRPO 出现长度偏置或冗长幻觉。"],
-  ["env/all/len_wrong_over_correct", "wrong / correct len", "答错平均长度 ÷ 答对平均长度的比值。", "理想接近 1.0；>1.6 警惕模型用废话拉长错误回答，可检查长度归一化或截断惩罚。"],
-  ["env/all/frac_truncated", "trunc / loop / idle", "三类典型采样病态率：trunc（截断率）、8gram（8-gram 死循环复读率）、idle（多轮空转率）。", "trunc >20% 需调大 max_tokens 或防啰嗦；8gram >1% 说明出现复读坍塌。"],
-  ["env/all/repeat_8gram_frac", "trunc / loop / idle", "三类典型采样病态率：trunc（截断率）、8gram（8-gram 死循环复读率）、idle（多轮空转率）。", "8gram >1% 说明出现复读坍塌。"],
-  ["env/all/idle_turn_frac", "trunc / loop / idle", "三类典型采样病态率：trunc（截断率）、8gram（8-gram 死循环复读率）、idle（多轮空转率）。", "idle >5% 说明多轮 Agent 出现无效空转。"],
-  ["env/all/loss_mask_ratio", "trained token share", "总上下文中参与 loss 计算的助手输出 Token 占比，抓 TITO / Chat Template Mask 错位。", "若接近 0 或 >0.95 需立刻检查 loss mask 是否误把用户 Prompt 算进训练或全掩掉了。"],
-  ["perf/tokens_per_sec", "throughput (tok/s)", "端到端吞吐速度：total（含 Prompt 总 Token/s）与 action（仅生成回复 Token/s）。", "骤降时结合 sampling straggler 与 train_step 耗时定位是采样慢还是训练慢。"],
-  ["time/sampling_straggler_ratio", "slow-rollout straggler", "同批次最慢组耗时 ÷ 平均组耗时，衡量同步采样阶段的木桶长尾气泡。", "理想接近 1.0；>2.0 说明少数超长/死循环轨迹拖慢了整批 GPU 利用率。"],
-  ["max_vio/mean", "max vio", "MoE 专家负载均衡偏差（最忙专家负载相对均衡值的超额比例）。"],
-  ["loss/mean", "loss", "mean training loss of the step"],
-  ["loss/perplexity", "perplexity", "perplexity of the training loss"],
-  ["val/loss", "val loss", "mean loss over the validation set"],
-  ["val/perplexity", "val perplexity", "perplexity over the validation set"],
-  [/^val\/([^/]+)\/loss@[^/]+$/, "val loss", "mean loss per scored token of the validation set"],
-  [/^val\/([^/]+)\/bpb@[^/]+$/, "val bpb", "bits per UTF-8 byte of the validation set's scored tokens"],
-  ["loss/nan_count", "NaN count", "non-finite losses in the step"],
-  ["progress/epoch", "epoch", "passes over the dataset so far"],
-  ["progress/num_samples", "total samples", "samples trained on so far"],
-  ["progress/num_tokens", "total tokens", "tokens trained on so far"],
-  ["perf/mfu", "MFU", "model FLOPs utilization of the trainer"],
-  ["perf/throughput", "throughput", "trainer tokens per second"],
-  ["perf/peak_memory", "peak memory", "peak GPU memory of the trainer from all sources, max over ranks"],
-  ["time/step", "step time", "单步端到端耗时（采样 + 训练 + 权重同步）。"],
-  ["time/wait_for_batch", "wait for batch", "time the trainer waited for the next batch"],
-  ["time/wait_for_policy", "wait for policy", "time the orchestrator waited for the next policy"],
-  ["time/forward_backward", "forward / backward", "time of the step's forward and backward passes"],
-  ["time/save_ckpt", "checkpoint time", "time spent saving the checkpoint"],
-  ["inference/agg/kv_cache_usage_perc/mean", "KV cache usage", "share of the KV cache in use, mean / min / max over the engines"],
-  ["inference/agg/num_preemptions_total:rate/sum", "preemptions", "preemptions per second, sum / max over the engines"],
-  ["inference/agg/num_requests_running/mean", "running requests", "requests running per engine, mean / min / max"],
-  ["inference/agg/num_requests_waiting/mean", "waiting requests", "requests queued per engine, mean / min / max"],
-  ["inference/agg/prefix_cache_hit_rate/pooled", "prefix cache hit rate", "share of prompt tokens served from the prefix cache, pooled / min over the engines"],
-  ["inference/agg/generation_tokens_total:rate/sum", "generation tok/s", "completion tokens generated per second over the engines"],
-  ["inference/agg/prompt_tokens_total:rate/sum", "prompt tok/s", "prompt tokens processed per second over the engines"],
-  ["dispatcher/inflight/train", "inflight rollouts", "rollouts in flight, train and eval, against the concurrency limit"],
+  ["is/ess_ratio", "effective sample size", "IS（重要性采样纠偏）后的有效样本比例（ESS/N）：乘完纠偏权重后，这批数据里真正贡献梯度的样本还剩几成。", "理想接近 1.0（>0.7 健康）；跌破 0.3 说明梯度几乎被极少数极端权重样本垄断，训练会剧烈震荡。"],
+  ["is/kl_k3_over_k2", "KL tail skew (k3/k2)", "两种 KL 估计量之比（k3 ÷ k2），专门探测训推偏差是「往哪一边偏」的定向仪（无重尾对称小偏移时恒为 1.0）。", ">2.0 说明正向重尾（训练概率远高于采样，警惕炸梯度）；<0.5 说明负向重尾（训练概率远低于采样，即中后期常见的 ratio_min 塌陷）。"],
+  ["kl_ent_ratio/mean", "KL / entropy ratio", "训推偏差 KL 占当前策略随机度（熵）的比例——相对信噪比。同样的 0.01 偏差，在低熵模型上破坏力大得多。", "健康 <0.05；>0.15 说明训推噪声已经占到模型自身不确定性的很大比例，容易把学好的策略洗坏。"],
+  ["is/ppl_ratio", "PPL ratio (train/smpl)", "训练端与采样端整体困惑度（PPL）之比，专门抓系统性的温度、锐度或模板偏差。", "理想紧贴 1.0；若持续偏出 0.98~1.02，说明两边温度参数、Tokenizer 模板或 KV-Cache 存在系统性不一致。"],
+  ["is/chi2_token", "IS weight variance (χ²)", "IS 纠偏权重 r 偏离 1.0 的平均波动方差 E[(r−1)²]，拆成词级（token）与整条轨迹级（seq）。", "直接反映梯度方差放大倍数，越接近 0 越稳；token >0.5 或 seq >2.0 说明重要性采样方差过大、训练易抖。"],
+  ["is/veto_seq_frac", "extreme-ratio seqs", "包含极端离谱词（训练与采样概率差超 10,000 倍，即 r < 1e-4 或 r > 1e4）的「毒丸轨迹」占比。", "理想恒为 0；只要近 20 步反复 >0.5%（如 128 条里老出现 1~3 条），强烈建议开启 Geo-Sequence MIS/TIS 直接屏蔽这些坏轨迹，避免中后期拖垮 Reward。"],
+  ["repro/group_unique_response_frac", "unique responses / grp", "同一道题采出的多条回答里，互不相同的比例。用来防确定性模式下随机种子没错开导致「8 条答得一模一样」。", "健康 >0.5；若跌到 1/group_size 说明同组回复完全重复，GRPO 组内无差异、梯度恒为 0。"],
+  ["repro/logprob_exact_match_frac", "exact logprob match", "训推两端算出的词概率几乎逐位一致（误差 < 1e-6）的词占比：all 看全批次，step0 看参数未更新的纯第 0 微批次。", "确定性模式下的回归金标准；若突然断崖式下跌，说明推理或同步链路引入了非预期的数值漂移。"],
+  ["env/all/by_group/frac_mixed", "group outcome mix", "每道题采一组回答后的结果结构：mixed（既有对也有错，唯一能产生有效 GRPO 梯度的组）、all-ok（全对）、all-bad（全错）。", "mixed 是训练的“燃料”，理想保持在 25%~55%；若 mixed <15% 说明绝大多数算力白跑了（all-ok 太多代表题太简单，all-bad 太多代表题太难或截断太严重）。"],
+  ["env/all/ac_tokens_correct_mean", "response len (ok / bad)", "答对轨迹（correct）与答错轨迹（wrong）的平均输出词数对比。", "健康规律通常是“会做的果断简短、不会的才会多想”；若答错远长于答对或两者都一路失控暴涨，警惕长度偏置或死循环。"],
+  ["env/all/len_wrong_over_correct", "wrong / correct len", "答错平均长度 ÷ 答对平均长度的比值（Dr.GRPO 长度偏置体检）。", "健康通常在 1.0~1.55；持续 >1.6 需留意模型是否在做错时疯狂堆废话撞长度上限，可结合 Traces 抽查长错题。"],
+  ["env/all/frac_truncated", "trunc / loop / idle", "三类常见采样病态占比：trunc（顶到 max_tokens 被截断）、8gram（连续重复 8 词陷入死循环）、idle（多轮空转无动作）。", "trunc >20% 说明长度预算偏紧或思考太啰嗦；8gram >1% 说明出现复读坍塌，立刻去 Traces 看具体复读样本。"],
+  ["env/all/repeat_8gram_frac", "trunc / loop / idle", "回复里出现连续 8 个词重复打转（死循环复读）的轨迹占比。", "超过 1% 说明出现复读坍塌，需查 entropy 是否过低或开启重复惩罚/增大探索。"],
+  ["env/all/idle_turn_frac", "trunc / loop / idle", "多轮 Agent 交互中空转（无有效工具调用/进展）的轮次占比。", "超过 5% 说明 Agent 出现发呆或无效重试。"],
+  ["env/all/loss_mask_ratio", "trained token share", "整段上下文里真正参与算 Loss 的“助手输出部分”占比（用来抓对话模板/Loss Mask 错位 Bug）。", "若接近 0（把回答误屏蔽了）或 >0.95（把用户提问也算进训练了），需立刻停训检查 chat template 与 mask。"],
+  ["perf/tokens_per_sec", "throughput (tok/s)", "端到端训练吞吐速度：total（含输入 Prompt 的总 Token/s）与 action（仅模型生成输出的 Token/s）。", "若吞吐突然腰斩，对照看 slow-rollout straggler 和单步耗时，判断是卡在采样长尾还是训练反传。"],
+  ["time/sampling_straggler_ratio", "slow-rollout straggler", "同批次最慢那组采样耗时 ÷ 平均组耗时，衡量同步等待的「木桶长尾效应」。", "理想接近 1.0；>2.0 说明极少数超长/死循环轨迹拖着整批 GPU 干等，可检查截断上限或异步流水线。"],
+  ["max_vio/mean", "max vio", "MoE 混合专家模型的负载不均衡度（最忙专家超出平均负载的比例）。"],
+  ["loss/mean", "loss", "当前步的平均训练交叉熵损失（SFT/预训练应平滑下降）。"],
+  ["loss/perplexity", "perplexity", "训练困惑度 exp(loss)，越低表示对训练文本拟合越好。"],
+  ["val/loss", "val loss", "验证集上的平均损失，用于监控是否过拟合。"],
+  ["val/perplexity", "val perplexity", "验证集困惑度，越低表示泛化越好。"],
+  [/^val\/([^/]+)\/loss@[^/]+$/, "val loss", "验证集按计分词平均的损失值。"],
+  [/^val\/([^/]+)\/bpb@[^/]+$/, "val bpb", "验证集每字节比特数（Bits per UTF-8 Byte），跨分词器可比的压缩率指标，越低越好。"],
+  ["loss/nan_count", "NaN count", "本步出现非有限值（NaN / Inf）损失的次数。", "理想恒为 0；只要 >0 立即排查学习率、梯度裁剪与 logit_max_abs。"],
+  ["progress/epoch", "epoch", "截至目前已完整遍历训练集的轮次。"],
+  ["progress/num_samples", "total samples", "截至目前累计训练过的样本总数。"],
+  ["progress/num_tokens", "total tokens", "截至目前累计训练过的总 Token 数。"],
+  ["perf/mfu", "MFU", "训练端 GPU 算力利用率（Model FLOPs Utilization），越高代表硬件吃得越满。"],
+  ["perf/throughput", "throughput", "训练端每秒处理的 Token 吞吐量。"],
+  ["perf/peak_memory", "peak memory", "训练各卡中最高的显存峰值占用，用来评估离 OOM 还有多少余量。"],
+  ["time/step", "step time", "单步端到端总耗时（包含采样生成 + 反向传播更新 + 权重同步）。"],
+  ["time/wait_for_batch", "wait for batch", "训练端空等下一批采样数据到齐的耗时。"],
+  ["time/wait_for_policy", "wait for policy", "调度端等待新权重同步完成的耗时。"],
+  ["time/forward_backward", "forward / backward", "单步训练前向 + 反向传播的计算耗时。"],
+  ["time/save_ckpt", "checkpoint time", "单次保存 Checkpoint 落盘花费的时间。"],
+  ["inference/agg/kv_cache_usage_perc/mean", "KV cache usage", "推理引擎 KV-Cache 显存占用率（各卡均值 / 最小 / 最大）。", "持续 >90% 会触发排队或抢占，拖慢采样速度。"],
+  ["inference/agg/num_preemptions_total:rate/sum", "preemptions", "推理引擎每秒因显存不足被迫中断重算（抢占）的请求数。", "理想为 0；频繁抢占需调低最大并发请求数或增加推理卡。"],
+  ["inference/agg/num_requests_running/mean", "running requests", "每张推理卡当前正在并行生成的请求数（均值 / 最小 / 最大）。"],
+  ["inference/agg/num_requests_waiting/mean", "waiting requests", "每张推理卡在队列里排队等待的请求数（均值 / 最小 / 最大）。"],
+  ["inference/agg/prefix_cache_hit_rate/pooled", "prefix cache hit rate", "推理引擎前缀缓存（Prefix Cache）命中率，越高说明重复 Prompt 复用越多、Prefill 越省算力。"],
+  ["inference/agg/generation_tokens_total:rate/sum", "generation tok/s", "全部推理引擎合计每秒生成的输出 Token 数（Decode 吞吐）。"],
+  ["inference/agg/prompt_tokens_total:rate/sum", "prompt tok/s", "全部推理引擎合计每秒处理的输入 Token 数（Prefill 吞吐）。"],
+  ["dispatcher/inflight/train", "inflight rollouts", "当前正在并发执行中的训练/评测轨迹数与并发上限对比。"],
 ];
 
 function describeKey(key) {
@@ -2810,7 +2915,7 @@ function updateChart(entry) {
   const metas = entry.layout?.meta ?? [];
   const isForkPanel = metas.some((m) => m.key === "entropy/fork_top20_mean");
 
-  // Evaluate health across primary run's series (worst-case severity wins)
+  // Evaluate sliding-window health across primary run's series (worst-case severity wins)
   const sevByMetaIdx = new Map();
   let worstSev = null;
   let worstInfo = null;
@@ -2818,14 +2923,13 @@ function updateChart(entry) {
   const seenRangeKeys = new Set();
 
   metas.forEach((m, idx) => {
-    const lp = latestPoint(m.s?.points);
     const skipHealth = isForkPanel && m.key === "entropy/all/mean";
-    const sev = !skipHealth && lp ? evalMetricHealth(m.key, lp.val) : null;
-    if (sev && (!primaryRun || m.run === primaryRun)) {
-      sevByMetaIdx.set(idx, sev);
-      if (healthRank(sev) > healthRank(worstSev)) {
-        worstSev = sev;
-        worstInfo = { m, lp, sev };
+    const report = !skipHealth ? evalSeriesHealth(m.key, m.s?.points) : null;
+    if (report && (!primaryRun || m.run === primaryRun)) {
+      sevByMetaIdx.set(idx, report.sev);
+      if (healthRank(report.sev) > healthRank(worstSev)) {
+        worstSev = report.sev;
+        worstInfo = { m, report };
       }
     }
     if (!skipHealth && !seenRangeKeys.has(m.key) && (!primaryRun || m.run === primaryRun)) {
@@ -2867,16 +2971,41 @@ function updateChart(entry) {
     }
   }
 
-  // Refresh live status + latest @ step inside the (i) tooltip
+  // Refresh live sliding-window status + 3-row breakdown (当前 / 近N步 / 全程最差) inside the (i) tooltip
   if (entry.tipIdx != null && entry.described) {
     let statusHtml = "";
     if (worstInfo) {
+      const rep = worstInfo.report;
       const icon = worstSev === "bad" ? "✕ 告警" : worstSev === "warn" ? "▲ 警惕" : "✓ 正常";
       const cls = worstSev === "bad" ? "health-bad" : worstSev === "warn" ? "health-warn" : "health-ok";
-      const who = metas.length > 1 ? `${worstInfo.m.shortLabel} = ` : "";
-      statusHtml =
-        `<div class="tip-status ${cls}"><span>${icon}</span>` +
-        `<span>${esc(who)}${esc(fmtNum(worstInfo.lp.val))} @ step ${esc(worstInfo.lp.step)}</span></div>`;
+      const who = metas.length > 1 ? `${worstInfo.m.shortLabel}` : "";
+      const basis = rep.totalN > 1 ? `（${rep.winLabel}判定）` : "";
+      const headRight = who ? `${who} · step ${rep.latest.step}` : `step ${rep.latest.step}`;
+      statusHtml = `<div class="tip-status ${cls}"><span>${icon}${esc(basis)}</span><span>${esc(headRight)}</span></div>`;
+      if (rep.totalN >= 2) {
+        const curCls = rep.latestSev === "bad" ? "health-bad" : rep.latestSev === "warn" ? "health-warn" : "health-ok";
+        const winSummary =
+          rep.mode === "spike"
+            ? `${rep.winBad ? `${rep.winBad}/${rep.winN} 步告警` : rep.winWarn ? `${rep.winWarn}/${rep.winN} 步警惕` : `0/${rep.winN} 步超线`} · P90 = ${fmtNum(rep.winStat)}`
+            : `中位数 = ${fmtNum(rep.winStat)}`;
+        const worstCls = rep.worstPtSev === "bad" ? "health-bad" : rep.worstPtSev === "warn" ? "health-warn" : "";
+        const worstHits =
+          rep.allBad > 0
+            ? `（${rep.allBad}/${rep.totalN} 步告警）`
+            : rep.allWarn > 0
+              ? `（${rep.allWarn}/${rep.totalN} 步警惕）`
+              : "";
+        statusHtml +=
+          `<div class="tip-stats">` +
+          `<div class="tip-stat-row"><span>当前</span><span class="${curCls}">${esc(fmtNum(rep.latest.val))} @ step ${esc(rep.latest.step)}</span></div>` +
+          `<div class="tip-stat-row"><span>${esc(rep.mode === "spike" ? `近 ${rep.winN} 步` : `近 ${rep.winN} 步`)}</span><span class="${cls}">${esc(winSummary)}</span></div>` +
+          `<div class="tip-stat-row"><span>全程最差</span><span class="${worstCls}">${esc(fmtNum(rep.worstPt.val))} @ step ${esc(rep.worstPt.step)}${esc(worstHits)}</span></div>` +
+          `</div>`;
+      } else {
+        statusHtml =
+          `<div class="tip-status ${cls}"><span>${icon}</span>` +
+          `<span>${esc(who ? `${who} = ` : "")}${esc(fmtNum(rep.latest.val))} @ step ${esc(rep.latest.step)}</span></div>`;
+      }
     } else if (primaryPt) {
       statusHtml =
         `<div class="tip-status"><span>当前值</span>` +

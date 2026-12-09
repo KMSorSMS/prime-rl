@@ -471,10 +471,26 @@ details.section[open] .sec-chev { transform: rotate(90deg); }
 #swarm-tip .tip-note { max-width: 380px; white-space: normal; color: var(--grey-5); margin-bottom: 4px; line-height: 1.5; word-break: break-word; }
 #swarm-tip .tip-sec { max-width: 380px; white-space: normal; margin-top: 5px; padding-top: 4px; border-top: 1px solid var(--hairline); line-height: 1.48; color: var(--grey-5); word-break: break-word; }
 #swarm-tip .tip-lbl { display: inline-block; color: var(--grey-4); font-size: 9px; text-transform: uppercase; letter-spacing: 0.06em; margin-right: 6px; }
-#swarm-tip .tip-status { display: flex; align-items: center; justify-content: space-between; gap: 10px; font-size: 10px; margin-bottom: 4px; }
+#swarm-tip .tip-status { display: flex; align-items: center; justify-content: space-between; gap: 10px; font-size: 10px; margin-bottom: 4px; font-weight: 500; }
 #swarm-tip .tip-status.health-ok { color: var(--positive); }
 #swarm-tip .tip-status.health-warn { color: #ffd166; }
 #swarm-tip .tip-status.health-bad { color: var(--negative); }
+#swarm-tip .tip-stats {
+  margin: 4px 0 6px;
+  padding: 4px 6px;
+  background: rgba(255, 255, 255, 0.03);
+  border: 1px solid var(--hairline-faint);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  font-size: 10px;
+}
+#swarm-tip .tip-stat-row { display: flex; justify-content: space-between; gap: 10px; line-height: 1.4; }
+#swarm-tip .tip-stat-row span:first-child { color: var(--grey-4); flex-shrink: 0; }
+#swarm-tip .tip-stat-row span:last-child { color: var(--grey-5); text-align: right; }
+#swarm-tip .tip-stat-row .health-ok { color: var(--positive); }
+#swarm-tip .tip-stat-row .health-warn { color: #ffd166; }
+#swarm-tip .tip-stat-row .health-bad { color: var(--negative); }
 #swarm-tip .tip-key { color: var(--grey-4); font-size: 10px; margin-top: 5px; padding-top: 4px; border-top: 1px solid var(--hairline); word-break: break-word; }
 #swarm-tip .tip-pinbar {
   display: flex;
