@@ -448,6 +448,7 @@ details.section[open] .sec-chev { transform: rotate(90deg); }
 .tile-delta.bad { color: var(--negative); }
 /* the overview's panels wear readable names, set like the tile labels; the mark opens how each is computed */
 #overview-body .chart-card .chart-title { flex: 0 1 auto; text-transform: uppercase; letter-spacing: 0.08em; }
+#metrics-body .chart-card .chart-title { flex: 0 1 auto; }
 .chart-info {
   flex-shrink: 0;
   width: 15px;

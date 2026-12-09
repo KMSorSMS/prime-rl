@@ -383,6 +383,8 @@ function updateHash() {
 
 async function activateTab(tab, force = false) {
   if (tab === state.tab && !force) return;
+  closePinnedTip();
+  $("#swarm-tip").hidden = true;
   state.tab = tab;
   setActive("#tabs", "tab", tab);
   document.querySelectorAll("main > section").forEach((s) => (s.hidden = s.id !== `tab-${tab}`));
@@ -1584,6 +1586,29 @@ $("#overview-body").addEventListener("mouseleave", () => {
   document.querySelectorAll("#overview-body .comp-pane").forEach((p) => highlightPart(p, null));
 });
 
+$("#metrics-body").addEventListener("mousemove", (e) => {
+  if (pinnedTip) return;
+  const tip = $("#swarm-tip");
+  const timed = e.target.closest("[data-tip]");
+  if (!timed) {
+    tip.hidden = true;
+    return;
+  }
+  tip.innerHTML = `<div class="tip-body">${paneTips[+timed.dataset.tip] ?? ""}</div>`;
+  tip.classList.remove("pinned");
+  tip.hidden = false;
+  positionTipAt(e.clientX, e.clientY);
+});
+$("#metrics-body").addEventListener("mouseleave", () => {
+  if (!pinnedTip) $("#swarm-tip").hidden = true;
+});
+$("#metrics-body").addEventListener("click", (e) => {
+  const infoBtn = e.target.closest(".chart-info[data-tip]");
+  if (!infoBtn) return;
+  e.stopPropagation();
+  openPinnedTip(infoBtn);
+});
+
 $("#overview-body").addEventListener("click", (e) => {
   const infoBtn = e.target.closest(".chart-info[data-tip]");
   if (infoBtn) {
@@ -2066,7 +2091,82 @@ const PANEL_INFO = [
   ["is/kl_k3_over_k2", "KL tail skew (k3/k2)", "两种 KL 估计量之比（k3 ÷ k2），专门探测训推偏差是「往哪一边偏」的定向仪（无重尾对称小偏移时恒为 1.0）。", ">2.0 说明正向重尾（训练概率远高于采样，警惕炸梯度）；<0.5 说明负向重尾（训练概率远低于采样，即中后期常见的 ratio_min 塌陷）。"],
   ["kl_ent_ratio/mean", "KL / entropy ratio", "训推偏差 KL 占当前策略随机度（熵）的比例——相对信噪比。同样的 0.01 偏差，在低熵模型上破坏力大得多。", "健康 <0.05；>0.15 说明训推噪声已经占到模型自身不确定性的很大比例，容易把学好的策略洗坏。"],
   ["is/ppl_ratio", "PPL ratio (train/smpl)", "训练端与采样端整体困惑度（PPL）之比，专门抓系统性的温度、锐度或模板偏差。", "理想紧贴 1.0；若持续偏出 0.98~1.02，说明两边温度参数、Tokenizer 模板或 KV-Cache 存在系统性不一致。"],
-  ["is/chi2_token", "IS weight variance (χ²)", "IS 纠偏权重 r 偏离 1.0 的平均波动方差 E[(r−1)²]，拆成词级（token）与整条轨迹级（seq）。", "直接反映梯度方差放大倍数，越接近 0 越稳；token >0.5 或 seq >2.0 说明重要性采样方差过大、训练易抖。"],
+  ["is/chi2_token", "IS weight variance (χ²)", "先算每词纠偏倍数 r = p_train / p_sample，再对全批 N 个词算平均平方偏差：mean((r − 1)²)。开根号即所有词平均离 1.0 偏了多少（例如 0.0012 开方 ≈ 3.5%）。", "训练更新量要乘以 r：数值越接近 0 越稳；token >0.5 或 seq >2.0 说明少数词被放大过多、有效样本率 1/(1+χ²) 大跌，训练易抖。注意：单颗 r→0 负尾对 (r−1)² 最多贡献 1，需配合 log-prob gap tail 一起看。"],
+  ["is/chi2_seq", "IS seq weight variance (χ²)", "先将每条回答内全部词的比率取几何平均得到整条比率 r_seq = exp(mean(Δlogp))，再对全批 M 条回答算 mean((r_seq − 1)²)。", "衡量整条回答层面是否存在系统性整体偏移；通常远小于词级 is/chi2_token，若 >2.0 说明整条轨迹整体严重偏离采样策略。"],
+  ["is/log_ratio_abs_p99", "log-prob gap (p99)", "全批所有生成词的 |ln(p_train / p_sample)| 的 99 分位数（99% 的词差距都不超过此值；换算倍数：0.3 ≈ 1.35 倍，1.0 ≈ 2.72 倍）。", "衡量绝大多数词的整体训推对齐度；健康 <0.3，若持续 >0.3 说明不是个别极端词，而是整批概率已经普遍偏移。"],
+  ["is/log_ratio_std", "log-prob gap std", "全批生成词对数概率差 Δlogp = ln(p_train / p_sample) 的标准差。", "反映全批词级训推偏差的离散程度，越小越集中于 0。"],
+  ["is/log_ppl_abs_diff", "seq |Δlog PPL| mean", "每条回答在训练端与采样端的平均对数困惑度之差绝对值 |mean(Δlogp)| 的全批均值。", "反映单条轨迹层面平均每词的概率偏移幅度，理想接近 0。"],
+  ["is/ratio_mean", "IS ratio mean", "全批生成词重要性采样比率 r = p_train / p_sample 的算术平均值。", "理论上在采样分布下 E[r] = 1.0；若长期明显偏离 1.0 说明存在系统性偏差或极端正尾。"],
+  ["is/ratio_std", "IS ratio std", "全批生成词比率 r = p_train / p_sample 的标准差（与 √(is/chi2_token) 近似相等）。", "越小说明每个词的 r 越集中在 1.0 附近；飙高表示权重分配严重失衡。"],
+  ["is/ratio_p99", "IS ratio (p99)", "全批生成词比率 r = p_train / p_sample 的 99 分位数（99% 词的训练概率不超过采样概率的该倍数）。", "理想紧贴 1.0（如 1.05~1.2）；明显 >1.5 说明大面积正向偏离。"],
+  ["is/ratio_max", "IS ratio max", "全批几十万词中最大的比率 r = p_train / p_sample（训练端概率高于推理端最极端的那颗词；限幅上限 e^20 ≈ 4.85e8）。", "配合 is/ratio_min 定向排查尖峰：若 ratio_max >10 甚至 >100 属正向爆炸，单颗词会极大放大梯度。"],
+  ["is/ratio_min", "IS ratio min", "全批几十万词中最小的比率 r = p_train / p_sample（训练端概率低于推理端最极端的那颗词；限幅下限 e^-20 ≈ 2.06e-9）。", "若跌到 1e-4 以下甚至 2e-9，属负向塌陷（训练端认为采样出的某个词概率几乎为 0），常发生在中后期低熵阶段，建议开启 MIS/TIS 屏蔽毒丸轨迹。"],
+  ["is/tim_substep0_ess_ratio", "substep-0 ESS ratio", "仅在参数尚未更新的第 0 个微批次（substep 0）计算的有效样本占比 ESS/N。", "剥离多步策略更新后的纯净引擎一致性体检；理想极接近 1.0。"],
+  ["is/tim_substep0_ratio_max", "substep-0 ratio max", "仅在第 0 个微批次（训推权重完全一致时）测到的最大词级比率 r = p_train / p_sample。", "用于判断 ratio_max 尖峰是来自推理/训练引擎数值差异（substep 0 就高），还是来自多 substep 更新后的正常策略变化。"],
+  ["kl_policy_base_k3", "policy vs base KL (k3)", "当前策略相对原始 Base 底座模型的非负 k3 KL 散度：mean(r_base − 1 − ln r_base)。", "监控全量 RL 偏离预训练底座的距离；>0.5 需警惕语言退化或过拟合。"],
+  ["optim/kl_sample_train_v1", "KL first-order (v1)", "采样与训练对数概率差的一阶均值：mean(log p_sample − log p_train)。", "可正可负，正负偏差可能互相抵消；必须配合平方版 v2 与非负 k3 一起看。"],
+  ["optim/kl_pre_post_v2", "step policy shift (v2)", "单次参数更新前后（pre vs post）对数概率差的二阶平方均值 0.5·mean((Δlogp)²)。", "严格非负，衡量单步参数更新实际改了多少策略分布；>0.05 说明单步步子偏大。"],
+  ["optim/clip_high_frac", "PPO upper clip rate", "比率 r > 1 + ε_high（训练端把概率抬太高）而被 PPO 上界裁剪拦住的词占比。", "持续 >5% 说明单步往高奖励方向迈子太大，易引起策略震荡或熵崩塌，建议降 lr。"],
+  ["optim/clip_low_frac", "PPO lower clip rate", "比率 r < 1 − ε_low（训练端把概率压太低）而被 PPO 下界裁剪拦住的词占比。", "过高说明对负优势样本惩罚过猛，或存在负向训推偏移（可对照 is/ratio_min）。"],
+  ["optim/grad_clip_ratio", "grad clip scale factor", "梯度裁剪缩放系数 = post_clip_grad_norm ÷ pre_clip_grad_norm（取值 0 ~ 1）。", "等于 1.0 表示未触发裁剪；越小表示原始梯度超过阈值越多、被压缩得越厉害。"],
+  ["optim/entropy", "sample token NLL / entropy", "按采样对数概率估算的平均词熵（−mean(log p_sample)），与 entropy/all/mean 含义一致。", "随训练平滑收敛属正常；跌破 0.008 说明策略彻底丧失探索能力。"],
+  ["optim/entropy_cov_top002_share", "top-2% cov share", "协方差 Cov(log π, A) 贡献最大的前 2% 词所占总协方差的比例。", "衡量熵坍塌风险是否集中在极少数关键高影响词上。"],
+  ["optim/seq_is_geo_max_dev", "seq geo-ratio max dev", "全批轨迹里序列级几何平均比率 r_seq 偏离 1.0 的最大绝对值：max(|r_seq − 1|)。", "用于配合 GSPO 序列级裁剪（optim/seq_clipfrac）观察最极端单条轨迹的整体偏移。"],
+  ["optim/seq_is_geo_std", "seq geo-ratio std", "全批轨迹序列级几何平均比率 r_seq 的标准差。", "反映各条轨迹整体训推偏移的离散度，越小越稳。"],
+  ["optim/train_nll", "train NLL", "训练端重新前向计算的平均负对数似然 −mean(log p_train)。", "与 optim/sample_nll 紧贴说明训推一致；值越低代表模型对所生成回复越确定。"],
+  ["optim/adam_rms_update", "AdamW update RMS", "AdamW 实际参数更新方向 u = m̂ / (√v̂ + ε) 的均方根（RMS）。", "理想在 0.2~1.0；>1.5 说明梯度方向高度一致且历史二阶矩偏小，实际步幅放大。"],
+  ["optim/adam_eps_dom_frac", "AdamW eps-dominated %", "所有参数中满足 √v̂ < ε（分母被防除零常数 eps 主导、梯度过小近乎下溢）的参数占比。", "健康 <25%；>25% 说明较多参数长期没收到有效梯度或 eps 偏大。"],
+  ["optim/lora_stable_rank", "LoRA stable rank", "LoRA 更新矩阵的稳定秩 sRank = ‖ΔW‖_F² / ‖ΔW‖_2²，衡量低秩更新实际活跃的独立方向数。", "跌近 1.0 说明 LoRA 退化为近似秩-1 矩阵，表达能力受限。"],
+  ["loss/per_action_token", "policy loss / token", "总策略损失除以有效生成词数：loss/sum ÷ active_action_tokens。", "消除 batch 长度变化影响后的单 token 平均 PPO loss（可正可负，关注有无 NaN/量级跳变）。"],
+  ["adv/mean", "advantage mean", "全批生成词优势值 A 的平均值（GRPO 组内中心化后理论接近 0）。"],
+  ["adv/abs_mean", "advantage |mean|", "全批生成词优势值绝对值 |A| 的均值，反映单步有效奖惩信号幅度。"],
+  ["adv/max", "advantage max", "全批最大的正向优势值 A（来自答对且同组多数答错的稀有好轨迹）。"],
+  ["adv/min", "advantage min", "全批最小的负向优势值 A（来自答错且同组多数答对的坏轨迹）。"],
+  ["adv/frac_neg", "negative adv token %", "优势值 A < 0（表现低于同组均值、将被压低概率）的生成词占比。"],
+  ["adv/frac_zero", "zero adv token %", "优势值 A = 0（来自全对或全错组、不产生梯度）的生成词占比。", ">75% 说明大部分采样算力白跑了，需检查题库难度或动态采样过滤。"],
+  ["batch/total_tokens", "batch total tokens", "本步送入训练的总 Token 数（Prompt 输入 + 模型输出）。"],
+  ["batch/action_tokens", "batch action tokens", "本步所有轨迹的模型生成输出总 Token 数。"],
+  ["batch/action_token_frac", "action token share", "生成输出 Token 占本步总 Token 的比例（action_tokens ÷ total_tokens）。"],
+  ["batch/num_datums", "batch datums", "本步送入训练器的有效训练样本（轨迹）条数（已剔除全对/全错零梯度组）。"],
+  ["env/all/reward/total", "mean reward (total)", "当前步全部采样轨迹的平均得分（0 ~ 1），最直观反映训练效果走势。", "结合截断率与 mixed 组占比看：前期快涨常来自截断下降，后期停滞需查 Trace 错题构成。"],
+  ["env/all/correct", "accuracy (correct)", "当前步全部采样轨迹的规则判分正确率（数学 RLVR 中通常与 reward/total 相等）。"],
+  ["env/all/reward/max", "reward max", "当前步单条轨迹拿到的最高奖励分。"],
+  ["env/all/reward/min", "reward min", "当前步单条轨迹拿到的最低奖励分。"],
+  ["env/all/reward/p50", "reward median (p50)", "当前步所有轨迹得分的中位数（二值 0/1 奖励下，超过 50% 做对时跳为 1，否则为 0）。"],
+  ["env/all/reward/std", "reward std", "当前步所有轨迹得分的标准差（二值 0/1 下在正确率 50% 时最大为 0.5）。"],
+  ["env/all/by_group/frac_all_good", "all-good groups %", "同题采一组全部答对的组占比（组内无差异，GRPO 优势恒为 0）。", "持续过高（>60%）说明当前题库偏简单，模型已经刷穿了大部分题。"],
+  ["env/all/by_group/frac_all_bad", "all-bad groups %", "同题采一组全部答错的组占比（组内无差异，GRPO 优势恒为 0）。", "过高说明题太难或 max_tokens 截断太狠导致模型做不完。"],
+  ["env/all/by_group/reward_std_mean", "in-group reward std", "每个题组内部奖励标准差的平均值，直接衡量同题组内的分化强度（GRPO 梯度来源）。"],
+  ["env/all/by_group/unique_response_frac", "unique responses / grp", "同题组内互不相同回复的比例（与 repro/group_unique_response_frac 一致）。"],
+  ["env/all/ac_tokens_wrong_mean", "wrong response len", "当前步所有答错轨迹的平均输出 Token 数。", "对照 env/all/ac_tokens_correct_mean 看：错题持续远长于对题说明不会做时容易冗长兜圈。"],
+  ["env/all/ac_tokens_per_turn", "avg response tokens", "平均每轮回复生成的输出 Token 数。", "观察长度随训练的自然演进：是否有效压缩废话或出现长度失控。"],
+  ["env/all/ob_tokens_per_turn", "avg prompt tokens", "平均每轮输入题目/环境观测（Prompt）的 Token 数。"],
+  ["env/all/total_ac_tokens", "step total output tokens", "当前步全部采样轨迹生成的输出 Token 总量。"],
+  ["env/all/total_ob_tokens", "step total prompt tokens", "当前步全部采样轨迹的输入 Prompt Token 总量。"],
+  ["env/all/total_episodes", "step episodes", "当前步采样完成的轨迹总数（groups_per_batch × group_size）。"],
+  ["env/all/total_turns", "step total turns", "当前步全部轨迹累计交互轮数。"],
+  ["env/all/turns_per_episode", "turns / episode", "平均每条轨迹的对话轮数（单轮数学题恒为 1）。"],
+  [/^env\/all\/ac_tokens\/(mean|p50|p90|p99|max|min)$/, "response len ($1)", "当前步所有回复输出长度的 $1 统计值（Token 数），用于看长度分布形态与长尾截断。"],
+  [/^env\/all\/turns\/(max|p90)$/, "turns ($1)", "当前步单条轨迹交互轮数的 $1 统计值。"],
+  ["repro/tim_substep0_exact_match_frac", "substep-0 exact match", "仅在参数未更新的第 0 个微批次中，训推 logprob 逐位一致（|Δlogp| < 1e-6）的词占比。", "确定性模式最纯净的回归指针；骤降说明推理或同步链路数值发生漂移。"],
+  ["repro/batch_prompt_hash", "batch prompt hash", "当前步全部题目 Prompt 顺序的确定性指纹哈希，用于核对两次复现实验喂的数据是否逐题一致。"],
+  ["perf/action_tokens_per_sec", "action throughput (tok/s)", "端到端每秒产出的模型生成输出 Token 数（不含输入 Prompt）。"],
+  ["perf/train_tokens_per_sec", "train throughput (tok/s)", "训练反传+权重同步阶段每秒处理的 Token 吞吐量。"],
+  ["progress/batch", "batch index", "当前已完成的训练 Batch（Step）序号。"],
+  ["progress/done_frac", "training progress %", "当前已完成步数占 max_steps 计划总步数的比例（0 ~ 1）。"],
+  ["time/total", "step total time (s)", "单步完整耗时（秒）= 采样耗时 + 训练与权重同步耗时 + 统计开销。"],
+  ["time/train_step", "train + sync time (s)", "单步训练前反向传播 + 优化器更新 + 权重同步到 SGLang 的总耗时（秒）。"],
+  ["time/do_train_step_and_get_sampling_client", "train + sync time (s)", "单步执行 Megatron 训练更新并把新权重同步到 SGLang 推理引擎的总耗时（秒）。"],
+  ["time/sampling_time_max", "slowest group sample (s)", "本步 16 个题组里采样最慢那组的耗时（秒），直接决定同步采样的等待天花板。"],
+  ["time/sampling_time_mean", "mean group sample (s)", "本步各题组采样的平均耗时（秒）。"],
+  ["time/sampling_time_min", "fastest group sample (s)", "本步采样最快那组的耗时（秒）。"],
+  ["time/assemble_training_data", "assemble data time (s)", "把采样轨迹组装、对齐成训练张量批次的耗时（秒）。"],
+  ["time/prepare_minibatch", "prepare minibatch time (s)", "切分与准备训练微批次的 CPU 预处理耗时（秒）。"],
+  ["time/compute_kl_sample_train", "compute IS/KL time (s)", "计算训推 KL 与全套 IS 观测指标的耗时（秒）。"],
+  ["time/_compute_substep0_tim_metrics", "substep-0 TIM time (s)", "计算第 0 微批次纯 TIM 指标的耗时（秒）。"],
+  ["time/compute_full_batch_metrics_and_get_sampling_client", "metrics & sync overhead (s)", "汇总整批指标与获取新采样客户端的耗时（秒）。"],
+  [/^time\/save_checkpoint.*$/, "save checkpoint time (s)", "保存权重/采样器 Checkpoint 所花的时间（秒）。"],
+  [/^time\/(policy_sample|env_step|env_initial_observation|compute_group_rewards|do_group_rollout_and_filter_constant_reward):(count|max|mean|total)$/, "$1 ($2)", "单步阶段细分计时：$1 的 $2（count 为调用次数，其余单位为秒），用于定位采样或判分瓶颈。"],
   ["is/veto_seq_frac", "extreme-ratio seqs", "包含极端离谱词（训练与采样概率差超 10,000 倍，即 r < 1e-4 或 r > 1e4）的「毒丸轨迹」占比。", "理想恒为 0；只要近 20 步反复 >0.5%（如 128 条里老出现 1~3 条），强烈建议开启 Geo-Sequence MIS/TIS 直接屏蔽这些坏轨迹，避免中后期拖垮 Reward。"],
   ["repro/group_unique_response_frac", "unique responses / grp", "同一道题采出的多条回答里，互不相同的比例。用来防确定性模式下随机种子没错开导致「8 条答得一模一样」。", "健康 >0.5；若跌到 1/group_size 说明同组回复完全重复，GRPO 组内无差异、梯度恒为 0。"],
   ["repro/logprob_exact_match_frac", "exact logprob match", "训推两端算出的词概率几乎逐位一致（误差 < 1e-6）的词占比：all 看全批次，step0 看参数未更新的纯第 0 微批次。", "确定性模式下的回归金标准；若突然断崖式下跌，说明推理或同步链路引入了非预期的数值漂移。"],
@@ -2116,10 +2216,11 @@ function describeKey(key) {
     }
     const m = key.match(pattern);
     if (m) {
+      const sub = (s) => s.replaceAll("$k", m[2] ?? "").replaceAll("$1", m[1] ?? "").replaceAll("$2", m[2] ?? "");
       return {
-        label: label.replace("$k", m[2]),
-        info: info.replaceAll("$k", m[2]),
-        action: action.replaceAll("$k", m[2]),
+        label: sub(label),
+        info: sub(info),
+        action: sub(action),
         agent: m[1] ?? null,
       };
     }
@@ -2739,19 +2840,23 @@ function renderPanelCard(grid, panel, lazy = false) {
   const keys = series.length ? series.map((s) => s.key) : [panel.metric ?? panel.metrics?.[0] ?? ""];
   const uniqueKeys = [...new Set(keys)];
   const key = uniqueKeys.find(describeKey) ?? uniqueKeys[0];
-  const described = metricsMode() === "overview" ? describeKey(key) : null;
+  const described = describeKey(key);
   // Distinguish single-series Stability grad_norm from multi-series Optimizer pre/max/post grad_norm
   const multiGradNorm =
     metricsMode() === "overview" && key === "optim/grad_norm" && (panel.metrics?.length ?? 0) > 1;
-  // several agents in one section fan the same metric out: the agent tells the cards apart
-  const label = multiGradNorm
-    ? "grad norm (pre / post)"
-    : described
-      ? described.label + (panel.tagAgent && described.agent ? ` · ${described.agent}` : "")
+  // Overview uses plain readable labels; Metrics keeps raw key titles while still showing the (i) guide
+  const label =
+    metricsMode() === "overview"
+      ? multiGradNorm
+        ? "grad norm (pre / post)"
+        : described
+          ? described.label + (panel.tagAgent && described.agent ? ` · ${described.agent}` : "")
+          : title
       : title;
+  const tipLabel = multiGradNorm ? "grad norm (pre / post)" : described ? described.label : label;
   const tipIdx = described
     ? paneTips.push(
-        infoTipHtml(label, described.info, key, "", {
+        infoTipHtml(tipLabel, described.info, key, "", {
           action: described.action,
           allKeys: uniqueKeys,
           rangeText: formatHealthRange(healthSpecFor(key)),
@@ -2780,7 +2885,7 @@ function renderPanelCard(grid, panel, lazy = false) {
     persistPaneOrder(card.parentElement);
     dragCard = null;
   });
-  const entry = { card, u: null, series, label, key, uniqueKeys, described, tipIdx };
+  const entry = { card, u: null, series, label, tipLabel, key, uniqueKeys, described, tipIdx };
   state.metrics.charts.push(entry);
   if (!series.length) {
     const empty = document.createElement("div");
@@ -3011,7 +3116,7 @@ function updateChart(entry) {
         `<div class="tip-status"><span>当前值</span>` +
         `<span>${esc(fmtNum(primaryPt.val))} @ step ${esc(primaryPt.step)}</span></div>`;
     }
-    paneTips[entry.tipIdx] = infoTipHtml(entry.label, entry.described.info, entry.key, "", {
+    paneTips[entry.tipIdx] = infoTipHtml(entry.tipLabel || entry.label, entry.described.info, entry.key, "", {
       statusHtml,
       rangeText: rangeParts.join(" ｜ "),
       action: entry.described.action,
@@ -3169,9 +3274,11 @@ function renderMetricsBody() {
       if (!grid.children.length) div.remove();
       else applyPaneOrder(grid);
     }
+    syncPinnedBadge();
     return;
   }
   for (const [group, groupKeys] of bySegment(keys, (segments) => segments[0])) renderKeyTree(body, group, groupKeys, 1);
+  syncPinnedBadge();
 }
 
 /* the latest value of a key with the first logged one as the base to read its change from */
