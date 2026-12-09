@@ -443,6 +443,7 @@ const COMMON_REGEXES = ["effective/[^/]+/is_truncated/mean", "all/[^/]+/is_timeo
 const STABILITY_METRICS = ["optim/grad_norm", "entropy/all/mean", "mismatch_kl/all/mean", "kl_ent_ratio/mean"];
 const MISMATCH_IS_PANELS = [
   ["mismatch_kl/tim_substep0"],
+  ["optim/kl_sample_train_v2"],
   ["is/token_mult_prob_error"],
   ["is/log_ratio_abs_max", "is/log_ratio_abs_p99"],
   ["is/ess_ratio"],
@@ -450,9 +451,15 @@ const MISMATCH_IS_PANELS = [
   ["is/ppl_ratio"],
   ["is/chi2_token", "is/chi2_seq"],
   ["is/veto_seq_frac"],
+  ["optim/kl_pre_post_v1", "optim/kl_pre_post_v2"],
+  ["kl_policy_base", "kl_policy_base_k3"],
 ];
 const POLICY_ENTROPY_PANELS = [
   ["loss/sum"],
+  ["adv/frac_pos", "adv/frac_neg", "adv/frac_zero"],
+  ["adv/std"],
+  ["batch/active_action_token_frac"],
+  ["batch/active_action_tokens", "batch/action_tokens"],
   ["entropy/fork_top20_mean", "entropy/all/mean", "entropy/base_bot80_mean"],
   ["entropy/fork_ratio"],
   ["optim/entropy_cov"],
@@ -461,9 +468,11 @@ const POLICY_ENTROPY_PANELS = [
   ["optim/sample_nll", "optim/train_nll"],
 ];
 const OPTIMIZER_WEIGHT_PANELS = [
+  ["optim/lr"],
   ["optim/grad_norm", "optim/grad_norm_max", "optim/post_clip_grad_norm"],
   ["optim/grad_clipped_frac"],
   ["optim/param_norm"],
+  ["optim/update_to_weight_ratio"],
   ["optim/z_loss"],
   ["optim/logit_max_abs"],
   ["optim/adam_g2v_ratio", "optim/adam_rms_update", "optim/adam_eps_dom_frac"],
@@ -474,15 +483,32 @@ const REPRO_GROUP_PANELS = [
   ["repro/group_unique_response_frac"],
   ["repro/logprob_exact_match_frac", "repro/tim_substep0_exact_match_frac"],
   ["env/all/by_group/frac_mixed", "env/all/by_group/frac_all_good", "env/all/by_group/frac_all_bad"],
+  ["env/all/has_boxed"],
   ["env/all/ac_tokens_correct_mean", "env/all/ac_tokens_wrong_mean"],
   ["env/all/len_wrong_over_correct"],
   ["env/all/frac_truncated", "env/all/repeat_8gram_frac", "env/all/idle_turn_frac"],
   ["env/all/loss_mask_ratio"],
+  ["env/all/wo_obs_response_length"],
+  ["env/all/tito_session_mismatch_rate"],
+  ["routing/ep_imbalance", "routing/confidence"],
+  ["max_vio/mean"],
 ];
-const PERFORMANCE_METRICS = ["perf/mfu", "time/step", "time/wait_for_batch", "time/wait_for_policy"];
+const ASYNC_STALENESS_PANELS = [
+  ["staleness/rollout/mean", "staleness/rollout/max", "staleness/in_flight/mean", "staleness/in_queue/mean"],
+  ["staleness/token/mean"],
+  ["weight_version/mixed_version_ratio"],
+  ["staleness/stale_drop_rate", "batch/stale_drop_rate"],
+  ["trainer/idle_ratio"],
+  ["time/wait_for_policy", "time/wait_for_batch"],
+];
+const PERFORMANCE_METRICS = ["time/step"];
 const EXTRA_PERFORMANCE_PANELS = [
+  ["time/sampling", "time/train_step"],
   ["perf/tokens_per_sec", "perf/action_tokens_per_sec"],
+  ["perf/sample_tokens_per_sec", "perf/train_tokens_per_sec"],
   ["time/sampling_straggler_ratio"],
+  ["perf/mfu"],
+  ["time/wait_for_batch", "time/wait_for_policy"],
 ];
 const SFT_TRAIN_METRICS = ["loss/mean", "loss/perplexity", "val/loss", "val/perplexity", "progress/epoch"];
 // pretraining's validation logs val/<set>/<metric>@<seq_len>: a panel draws one line per set
@@ -1641,6 +1667,8 @@ function buildSections(meta) {
     panels: [
       { regex: `eval/${envPattern}/all/[^/]+/avg@.*`, split: true },
       { regex: `eval/${envPattern}/effective/[^/]+/avg@.*`, split: true },
+      { regex: `eval/${envPattern}/all/[^/]+/pass@.*`, split: true },
+      { regex: `eval/${envPattern}/effective/[^/]+/pass@.*`, split: true },
       { regex: `eval/${envPattern}/all/cancelled/mean` },
       ...COMMON_METRICS.map((m) => ({ regex: `eval/${envPattern}/${m}` })),
       ...COMMON_REGEXES.map((r) => ({ regex: `eval/${envPattern}/${r}` })),
@@ -1669,6 +1697,7 @@ function buildSections(meta) {
   sections.push({ name: "policy & entropy", panels: POLICY_ENTROPY_PANELS.map((metrics) => ({ metrics })) });
   sections.push({ name: "optimizer & weights", panels: OPTIMIZER_WEIGHT_PANELS.map((metrics) => ({ metrics })) });
   sections.push({ name: "reproducibility & groups", panels: REPRO_GROUP_PANELS.map((metrics) => ({ metrics })) });
+  sections.push({ name: "async & staleness", panels: ASYNC_STALENESS_PANELS.map((metrics) => ({ metrics })) });
   sections.push({ name: "inference", panels: INFERENCE_PANELS.map((metrics) => ({ metrics })) });
   sections.push({
     name: "performance",
@@ -1684,11 +1713,12 @@ let activeFilter = null;
 
 const SECTION_SUBTITLES = {
   stability: "核心稳定性：梯度范数、策略熵与训推 KL 偏移",
-  "mismatch & IS": "训推一致性（Trainer vs Sampler）与重要性采样尾部风险",
-  "policy & entropy": "探索健康度、熵坍塌预警与 PPO / GSPO 裁剪动态",
-  "optimizer & weights": "梯度裁剪、Logit 稳定性、AdamW 健康度与 LoRA 秩利用",
-  "reproducibility & groups": "采样多样性、可训练分组占比、长度偏置与截断/循环率",
-  performance: "单步耗时、Token 吞吐与慢轨迹长尾木桶效应",
+  "mismatch & IS": "训推一致性（Trainer vs Sampler）、重要性采样尾部风险与策略漂移",
+  "policy & entropy": "优势分布、有效梯度占比、探索健康度与 PPO / GSPO 裁剪动态",
+  "optimizer & weights": "学习率、梯度裁剪、相对更新幅度、Logit 稳定性与 AdamW / LoRA 健康度",
+  "reproducibility & groups": "采样多样性、可训练分组占比、格式合规、长度偏置与截断/循环率",
+  "async & staleness": "异步 RL 陈旧度（在途/排队滞后）、跨版本混杂与产销气泡",
+  performance: "单步分段耗时（采样 vs 训练）、Token 吞吐与慢轨迹长尾木桶效应",
 };
 
 /* Short 3–7 char legend labels for multi-series cards so 3 items fit on one line. */
@@ -1696,6 +1726,15 @@ const SERIES_SHORT_LABEL = {
   "entropy/fork_top20_mean": "fork20",
   "entropy/all/mean": "all",
   "entropy/base_bot80_mean": "bot80",
+  "adv/frac_pos": "pos",
+  "adv/frac_neg": "neg",
+  "adv/frac_zero": "zero",
+  "batch/active_action_tokens": "active",
+  "batch/action_tokens": "total",
+  "optim/kl_pre_post_v1": "v1",
+  "optim/kl_pre_post_v2": "v2",
+  "kl_policy_base": "k1",
+  "kl_policy_base_k3": "k3",
   "optim/adam_g2v_ratio": "g/√v",
   "optim/adam_rms_update": "rms(u)",
   "optim/adam_eps_dom_frac": "ε-dom",
@@ -1725,6 +1764,20 @@ const SERIES_SHORT_LABEL = {
   "repro/tim_substep0_exact_match_frac": "step0",
   "perf/tokens_per_sec": "total",
   "perf/action_tokens_per_sec": "action",
+  "perf/sample_tokens_per_sec": "sample",
+  "perf/train_tokens_per_sec": "train",
+  "time/sampling": "sample",
+  "time/train_step": "train",
+  "staleness/rollout/mean": "mean",
+  "staleness/rollout/max": "max",
+  "staleness/in_flight/mean": "flight",
+  "staleness/in_queue/mean": "queue",
+  "staleness/stale_drop_rate": "drop",
+  "batch/stale_drop_rate": "drop",
+  "time/wait_for_policy": "policy",
+  "time/wait_for_batch": "batch",
+  "routing/ep_imbalance": "imbal",
+  "routing/confidence": "conf",
 };
 
 function shortSeriesLabel(key, fallback) {
@@ -1736,6 +1789,16 @@ function shortSeriesLabel(key, fallback) {
 const METRIC_HEALTH = {
   "mismatch_kl/all/mean": { dir: "high", ideal: 0, warn: 0.01, bad: 0.05 },
   "mismatch_kl/tim_substep0": { dir: "high", ideal: 0, warn: 0.005, bad: 0.02 },
+  "optim/kl_sample_train_v2": { dir: "high", ideal: 0, warn: 0.01, bad: 0.05 },
+  "optim/kl_pre_post_v2": { dir: "high", ideal: 0, warn: 0.02, bad: 0.1 },
+  "kl_policy_base_k3": { dir: "high", ideal: 0, warn: 0.2, bad: 0.5 },
+  "adv/frac_zero": { dir: "high", ideal: 0, warn: 0.75, bad: 0.9 },
+  "batch/active_action_token_frac": { dir: "low", warn: 0.25, bad: 0.1 },
+  "optim/update_to_weight_ratio": { dir: "high", warn: 1e-3, bad: 1e-2 },
+  "env/all/has_boxed": { dir: "low", ideal: 1.0, warn: 0.7, bad: 0.4 },
+  "staleness/rollout/mean": { dir: "high", ideal: 0, warn: 4, bad: 16 },
+  "staleness/stale_drop_rate": { dir: "high", ideal: 0, warn: 0.05, bad: 0.2 },
+  "trainer/idle_ratio": { dir: "high", ideal: 0, warn: 0.2, bad: 0.5 },
   "kl_ent_ratio/mean": { dir: "high", ideal: 0, warn: 0.05, bad: 0.15 },
   "is/token_mult_prob_error": { dir: "high", ideal: 1.0, warn: 1.02, bad: 1.05 },
   "is/log_ratio_abs_max": { dir: "high", warn: 2.5, bad: 5.0 },
@@ -1841,9 +1904,10 @@ function latestPoint(points) {
 const PANEL_INFO = [
   [/\/effective\/([^/]+)\/reward\/mean$/, "mean reward", "有效样本（无报错）的平均奖励，衡量策略是否真正在学好。", "若长期平台期或下跌，结合 group outcome mix、entropy 和 KL 排查。"],
   [/\/all\/([^/]+)\/reward\/mean$/, "mean reward (all)", "全量样本的平均奖励（报错样本按 0 计），与有效奖励对比可看出环境故障拖累。", "若明显低于 mean reward，说明有环境报错或超时。"],
-  [/\/all\/([^/]+)\/avg@(\d+)$/, "avg@$k", "mean reward over the $k rollouts of each task, averaged over the tasks, errored rollouts counted as zero"],
-  [/\/effective\/([^/]+)\/avg@(\d+)$/, "avg@$k (effective)", "mean reward over the $k rollouts of each task, averaged over the tasks, errored rollouts left out"],
-  [/\/effective\/([^/]+)\/pass@(\d+)$/, "pass@$k", "share of tasks with at least one correct rollout among $k, the unbiased estimate"],
+  [/\/all\/([^/]+)\/avg@(\d+)$/, "avg@$k", "每道题采样 $k 次的平均得分（报错样本按 0 计），再对全部测试题取均值。"],
+  [/\/effective\/([^/]+)\/avg@(\d+)$/, "avg@$k (effective)", "每道题采样 $k 次的有效平均得分（剔除环境报错样本），衡量稳定单次能力。"],
+  [/\/effective\/([^/]+)\/pass@(\d+)$/, "pass@$k", "每道题采样 $k 次里至少做对 1 次的无偏估计比例，衡量模型解题上限。与 avg@k 对照可判断是否“只收敛不拓边界”。"],
+  [/\/all\/([^/]+)\/pass@(\d+)$/, "pass@$k (all)", "全量 $k 次采样至少答对 1 次的比例，衡量模型解题能力边界。"],
   [/\/effective\/num_turns\/mean$/, "mean turns", "每条轨迹的平均交互轮数。"],
   [/\/effective\/num_total_tokens\/mean$/, "mean tokens", "每条样本的平均总长度（Prompt + 生成回复）。"],
   [/\/effective\/num_branches\/mean$/, "mean branches", "mean prefix branches per episode"],
@@ -1873,7 +1937,26 @@ const PANEL_INFO = [
   ["mismatch_kl/all/mean", "train–infer KL", "全 batch 推理侧与训练侧的 k3 KL 散度（当 num_substeps > 1 时包含 substep 1+ 的策略更新偏移）。", "若此图偏高但 engine KL (substep 0) 很低，说明只是 PPO 步幅大，不是推理引擎 Bug。"],
   ["mismatch_kl/tim_substep0", "engine KL (substep 0)", "仅在 substep 0（尚未执行参数更新、训推权重完全一致时）测得的纯数值 KL 散度（TIM）。", "最纯净的 SGLang ↔ Megatron 数值对齐体检：正常 <0.005；≥0.02 需查权重同步、量化或模板 Bug。"],
   ["is/token_mult_prob_error", "token prob error", "每个 Token 的平均概率倍率误差 exp(|log π_train − log π_sample|)（NeMo-RL）。", "理想 1.0；>1.05 表示训推概率已有明显偏差（多 substep 下也会随策略更新上升）。"],
-  ["is/log_ratio_abs_max", "log-prob gap tail", "全 batch 中最极端的 Token |Δlogp| 最大值（max）与 99 分位（p99），用于抓毒丸长尾 Token。", "max >5 表示单个 Token 概率差超 148 倍，极易炸梯度，可开启 MIS/TIS 防护。"],
+  ["is/log_ratio_abs_max", "log-prob gap tail", "对比同一句话在“推理采样”与“训练反传”时算出的用词概率差距（对数差绝对值：0.3≈1.35倍，2.5≈12倍，5≈148倍）。p99 看 99% 用词的整体对齐度，max 专盯全批里偏差最大的那 1 个极端词。", "仅个别单步 max 出现尖峰（尤其是负尾 p_train ≪ p_sample，会被 PPO 下界裁剪掉）且 p99 < 0.3 时通常无碍；若 p99 持续升高或 ESS 跌落，需查权重同步、模板对齐或开启 MIS/TIS 防护。"],
+  ["optim/kl_sample_train_v2", "KL quadratic (v2)", "训练与采样 logprob 差的平方均值 0.5·E[(Δlogp)²]，避免一阶 KL 正负抵消掩盖真实偏移。", "应与 substep-0 KL 一起看；若 v2 明显大于 v1 说明双向波动剧烈。"],
+  ["optim/kl_pre_post_v1", "step policy shift (KL)", "单次参数更新前后（pre vs post）在同一批轨迹上的策略位移 KL（v1 一阶均值 / v2 二阶平方）。", "用来衡量这一步把模型改了多大；若 v2 持续 >0.05 说明单步步子迈太大，建议降 lr。"],
+  ["kl_policy_base", "policy vs base KL", "当前策略相对原始 Base 底座模型的漂移 KL（k1 均值 / k3 非负散度），纯监控不改变梯度。", "长期 Full-FT 若 k3 持续飙高（>0.5），需警惕语言退化、灾难遗忘或过拟合。"],
+  ["adv/frac_pos", "advantage sign mix", "全批 Token 中正优势（pos，奖励高于组均值）、负优势（neg）与零优势（zero，来自全对/全错组）的占比。", "zero >75% 说明大部分生成算力白跑了（零梯度），可考虑动态采样或换题库难度。"],
+  ["adv/std", "advantage std", "全批 Token 优势值的标准差，反映每步实际提供给策略梯度的信号强度。", "若跌近 0 说明组内已无区分度（全对或全错），策略基本停止学习。"],
+  ["batch/active_action_token_frac", "active grad token %", "真正带有非零优势（参与有效策略梯度更新）的生成 Token 占总生成 Token 的比例。", "比单纯看 mixed 组更直观反映 GPU 有效算力利用率；<25% 说明超过 3/4 采样未贡献梯度。"],
+  ["batch/active_action_tokens", "active vs total tokens", "本步参与非零梯度的有效生成 Token 数（active）与全部生成 Token 数（total）对比。", "两者差距越大，说明全对/全错的零梯度样本占比越高。"],
+  ["optim/update_to_weight_ratio", "update / weight ratio", "单步实际参数改变量与权重本身的范数比 ‖Δθ‖₂ / ‖θ‖₂（Pretrain / Full-FT 步长黄金尺）。", "Full-FT 稳态通常在 1e-5 ~ 1e-4 量级；若飙破 1e-3 说明学习率偏大或权重剧烈震荡。"],
+  ["env/all/has_boxed", "format compliance", "回复中成功输出 \\boxed{} 最终答案格式的比例（衡量格式遵循与收尾完整度）。", "若明显低于预期，结合截断率判断是来不及写完还是格式指令未遵循。"],
+  ["env/all/wo_obs_response_length", "pure assistant tokens", "多轮 Agent 场景下剔除环境/工具返回内容后的纯模型生成长度。", "避免长工具输出掩盖模型真实思考长度。"],
+  ["env/all/tito_session_mismatch_rate", "TITO prefix mismatch", "多轮训练时重新分词与采样 token ID 序列前缀不一致的比例（Token-In-Token-Out 体检）。", "理想严格为 0；一旦 >0 说明多轮 Chat Template 拼接有损，会直接破坏训推一致。"],
+  ["routing/ep_imbalance", "MoE routing health", "MoE 专家负载不均衡度（imbal）与门控置信度（conf）。", "imbal 持续升高说明专家坍塌，少数专家过载。"],
+  ["staleness/rollout/mean", "async rollout staleness", "异步 RL 中轨迹采样版本与当前训练权重版本的滞后步数（mean / max，及在途 flight / 排队 queue 拆解）。", "flight 高说明采样慢，queue 高说明训练消化慢；滞后过大将导致严重 off-policy 偏置。"],
+  ["staleness/token/mean", "async token staleness", "Token 级别的平均权重版本滞后，比轨迹级更细粒度反映流式异步偏离。", "数值越高说明单条长推理跨越了越多权重版本。"],
+  ["weight_version/mixed_version_ratio", "mixed-version seq %", "生成过程中跨越了多个权重版本的轨迹占比（流式权重热更新特有指标）。", "占比过高时需关注 IS 裁剪与 TIM 是否跟着恶化。"],
+  ["staleness/stale_drop_rate", "stale sample drop %", "因超过最大允许陈旧度而被丢弃的样本占比。", ">5% 说明吞吐失衡且可能悄悄丢弃长推理样本（长度选择偏差）。"],
+  ["trainer/idle_ratio", "trainer idle bubble", "异步训练器空等新数据的空闲时间占比。", "与 wait_for_policy 对照看，高空闲说明推理侧产能不足。"],
+  ["time/sampling", "phase time (smpl/train)", "单步耗时拆解：推理采样耗时（sample）与训练+权重同步耗时（train）对比。", "一眼判断系统瓶颈在 SGLang 推理侧还是 Megatron 训练侧。"],
+  ["perf/sample_tokens_per_sec", "smpl vs train tok/s", "推理采样阶段吞吐（sample）与训练阶段吞吐（train）分拆对比。", "用于精准定位哪一侧发生性能退化。"],
   ["is/ess_ratio", "effective sample size", "重要性采样的归一化有效样本比例 ESS/N，反映梯度更新由多少比例的样本真正贡献。", "健康 >0.7；跌破 0.3 说明梯度几乎被极少数异常比率样本垄断。"],
   ["is/kl_k3_over_k2", "KL tail skew (k3/k2)", "Schulman k3 与 k2 KL 估计量之比，双向探测重尾偏移（对称小偏移时严格等于 1.0）。", ">2.0 提示正尾爆炸（训练概率远高于采样）；<0.5 提示负尾重尾（训练概率远低于采样）。"],
   ["kl_ent_ratio/mean", "KL / entropy ratio", "训推 KL 与策略熵之比（相对噪声信噪比）：同样 0.01 的 KL 在低熵策略上破坏力更大。", "健康 <0.05；>0.15 说明偏移量已占策略自身不确定性的很大比例。"],

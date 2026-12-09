@@ -675,6 +675,17 @@ def _augment_tinker_metric_row(row: dict, scope: str) -> dict:
     step_time = row.get("time/total")
     if isinstance(step_time, (int, float)):
         row.setdefault("time/step", step_time)
+    train_step_time = row.get("time/do_train_step_and_get_sampling_client")
+    if isinstance(train_step_time, (int, float)):
+        row.setdefault("time/train_step", train_step_time)
+    active_tok = row.get("batch/active_action_tokens")
+    total_act_tok = row.get("batch/action_tokens")
+    if (
+        isinstance(active_tok, (int, float))
+        and isinstance(total_act_tok, (int, float))
+        and total_act_tok > 0
+    ):
+        row.setdefault("batch/active_action_token_frac", active_tok / total_act_tok)
     return row
 
 
