@@ -1385,6 +1385,148 @@ function renderEvalEnv(body, env, filter) {
   return { done: all.length, live: live.length };
 }
 
+let pinnedTip = null; // { key, idx }
+let tipPointerDownInside = false;
+
+function positionTipAt(clientX, clientY, anchorRect = null) {
+  const tip = $("#swarm-tip");
+  const w = tip.offsetWidth;
+  const h = tip.offsetHeight;
+  const pad = 8;
+  let left = anchorRect ? anchorRect.left : clientX + 12;
+  left = Math.min(left, window.innerWidth - w - pad);
+  left = Math.max(pad, left);
+  let top;
+  if (anchorRect) {
+    top = anchorRect.bottom + 6;
+    if (top + h + pad > window.innerHeight) top = Math.max(pad, anchorRect.top - h - 6);
+  } else {
+    top = clientY + h + 18 > window.innerHeight ? clientY - h - 10 : clientY + 14;
+    top = Math.max(pad, top);
+  }
+  tip.style.left = `${left}px`;
+  tip.style.top = `${top}px`;
+}
+
+function renderPinnedTipHtml(rawHtml) {
+  return (
+    `<div class="tip-pinbar">` +
+    `<span class="tip-pinbar-state">已固定 · 可划选复制</span>` +
+    `<button type="button" class="tip-pin-btn tip-copy-btn">复制</button>` +
+    `<button type="button" class="tip-pin-btn tip-close-btn" title="关闭 (Esc)">×</button>` +
+    `</div>` +
+    `<div class="tip-body">${rawHtml}</div>`
+  );
+}
+
+function syncPinnedBadge() {
+  document.querySelectorAll(".chart-info.is-pinned").forEach((el) => el.classList.remove("is-pinned"));
+  if (!pinnedTip) return;
+  const el = document.querySelector(`.chart-info[data-tip-key="${CSS.escape(pinnedTip.key)}"]`);
+  if (el) el.classList.add("is-pinned");
+}
+
+function closePinnedTip() {
+  if (!pinnedTip) return;
+  pinnedTip = null;
+  const tip = $("#swarm-tip");
+  tip.classList.remove("pinned");
+  tip.hidden = true;
+  syncPinnedBadge();
+}
+
+function openPinnedTip(infoEl) {
+  const idx = +infoEl.dataset.tip;
+  const key = infoEl.dataset.tipKey || "";
+  const rawHtml = paneTips[idx];
+  if (!rawHtml) return;
+  if (pinnedTip && pinnedTip.key === key && !$("#swarm-tip").hidden) {
+    closePinnedTip();
+    return;
+  }
+  pinnedTip = { key, idx };
+  const tip = $("#swarm-tip");
+  tip.innerHTML = renderPinnedTipHtml(rawHtml);
+  tip.classList.add("pinned");
+  tip.hidden = false;
+  syncPinnedBadge();
+  const rect = infoEl.getBoundingClientRect();
+  positionTipAt(rect.left, rect.bottom, rect);
+}
+
+async function copyTipText(btn) {
+  const body = $("#swarm-tip .tip-body");
+  if (!body) return;
+  const lines = [];
+  for (const el of body.children) {
+    const t = el.innerText?.trim();
+    if (t) lines.push(t);
+  }
+  const text = lines.join("\n");
+  let ok = false;
+  try {
+    if (navigator.clipboard?.writeText) {
+      await navigator.clipboard.writeText(text);
+      ok = true;
+    }
+  } catch {}
+  if (!ok) {
+    const ta = document.createElement("textarea");
+    ta.value = text;
+    ta.style.position = "fixed";
+    ta.style.opacity = "0";
+    document.body.appendChild(ta);
+    ta.select();
+    try {
+      ok = document.execCommand("copy");
+    } catch {}
+    ta.remove();
+  }
+  if (ok) {
+    btn.textContent = "已复制 ✓";
+    btn.classList.add("copied");
+    setTimeout(() => {
+      if (btn.isConnected) {
+        btn.textContent = "复制";
+        btn.classList.remove("copied");
+      }
+    }, 1500);
+  }
+}
+
+$("#swarm-tip").addEventListener("mousedown", () => {
+  tipPointerDownInside = true;
+});
+
+$("#swarm-tip").addEventListener("click", (e) => {
+  e.stopPropagation();
+  const copyBtn = e.target.closest(".tip-copy-btn");
+  if (copyBtn) {
+    copyTipText(copyBtn);
+    return;
+  }
+  if (e.target.closest(".tip-close-btn")) closePinnedTip();
+});
+
+document.addEventListener("mousedown", (e) => {
+  if (!e.target.closest("#swarm-tip")) tipPointerDownInside = false;
+});
+
+document.addEventListener("click", (e) => {
+  if (!pinnedTip) return;
+  if (tipPointerDownInside) {
+    tipPointerDownInside = false;
+    return;
+  }
+  if (e.target.closest("#swarm-tip, .chart-info[data-tip]")) return;
+  if (window.getSelection()?.toString()) return;
+  closePinnedTip();
+});
+
+document.addEventListener("keydown", (e) => {
+  if (e.key === "Escape") closePinnedTip();
+});
+
 $("#overview-body").addEventListener("mousemove", (e) => {
   const tip = $("#swarm-tip");
   const timed = e.target.closest("[data-tip]");
@@ -1395,31 +1537,34 @@ $("#overview-body").addEventListener("mousemove", (e) => {
     if (p === pane && rowEl) highlightRow(p, rowEl.dataset.row);
     else highlightPart(p, p === pane && part ? part.dataset.part : null);
   });
+  if (pinnedTip) return;
   const svg = e.target.closest(".swarm");
   const entry = svg && swarmRegistry.get(svg.closest(".swarm-card")?.dataset.key);
   if (!entry && !timed) {
     tip.hidden = true;
     return;
   }
-  if (timed) tip.innerHTML = paneTips[+timed.dataset.tip] ?? "";
+  if (timed) tip.innerHTML = `<div class="tip-body">${paneTips[+timed.dataset.tip] ?? ""}</div>`;
   else {
     const dot = e.target.closest("circle");
-    tip.innerHTML = swarmTipHtml(entry, dot ? entry.points[+dot.dataset.i] : null);
+    tip.innerHTML = `<div class="tip-body">${swarmTipHtml(entry, dot ? entry.points[+dot.dataset.i] : null)}</div>`;
   }
+  tip.classList.remove("pinned");
   tip.hidden = false;
-  const host = $("#tab-overview").getBoundingClientRect();
-  const left = Math.min(e.clientX - host.left + 12, host.width - tip.offsetWidth - 8);
-  tip.style.left = `${Math.max(4, left)}px`;
-  const flipUp = e.clientY + tip.offsetHeight + 18 > window.innerHeight;
-  const top = flipUp ? e.clientY - host.top - tip.offsetHeight - 10 : e.clientY - host.top + 14;
-  tip.style.top = `${Math.max(4, top)}px`;
+  positionTipAt(e.clientX, e.clientY);
 });
 $("#overview-body").addEventListener("mouseleave", () => {
-  $("#swarm-tip").hidden = true;
+  if (!pinnedTip) $("#swarm-tip").hidden = true;
   document.querySelectorAll("#overview-body .comp-pane").forEach((p) => highlightPart(p, null));
 });
 
 $("#overview-body").addEventListener("click", (e) => {
+  const infoBtn = e.target.closest(".chart-info[data-tip]");
+  if (infoBtn) {
+    e.stopPropagation();
+    openPinnedTip(infoBtn);
+    return;
+  }
   const strip = e.target.closest(".tm-strip-seg[data-line], .tm-row-hit[data-line]");
   if (strip) {
     openEpisode(+strip.dataset.line);
@@ -2425,7 +2570,7 @@ function renderPanelCard(grid, panel, lazy = false) {
         })
       ) - 1
     : null;
-  const info = tipIdx != null ? `<span class="chart-info" data-tip="${tipIdx}">i</span>` : "";
+  const info = tipIdx != null ? `<span class="chart-info" draggable="false" data-tip="${tipIdx}" data-tip-key="${esc(key)}">i</span>` : "";
   card.innerHTML =
     `<div class="chart-head" draggable="true"><div class="chart-title" title="${esc(title)}">${esc(label)}</div>${info}<span class="chart-badge"></span><div class="chart-last"></div></div>` +
     `<div class="chart-legend"></div>` +
@@ -2434,6 +2579,10 @@ function renderPanelCard(grid, panel, lazy = false) {
   grid.appendChild(card);
   const head = card.querySelector(".chart-head");
   head.addEventListener("dragstart", (e) => {
+    if (e.target.closest(".chart-info")) {
+      e.preventDefault();
+      return;
+    }
     dragCard = card;
     e.dataTransfer.effectAllowed = "move";
     card.classList.add("dragging");
@@ -2778,6 +2927,7 @@ function renderMetricsBody() {
     if (activeFilter && !body.children.length)
       body.innerHTML = emptyState("no keys match", "no overview panels match the filter");
     body.scrollTop = scrollTop;
+    syncPinnedBadge();
     return;
   }
   // all: one pane per key - flat lists a section per parent path, nested walks

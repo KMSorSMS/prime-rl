@@ -450,26 +450,56 @@ details.section[open] .sec-chev { transform: rotate(90deg); }
 #overview-body .chart-card .chart-title { flex: 0 1 auto; text-transform: uppercase; letter-spacing: 0.08em; }
 .chart-info {
   flex-shrink: 0;
-  width: 13px;
-  height: 13px;
+  width: 15px;
+  height: 15px;
   border: 1px solid var(--grey-3);
   border-radius: 50%;
-  font: 500 9px var(--font-mono);
-  line-height: 12px;
+  font: 600 9px var(--font-mono);
+  line-height: 13px;
   text-align: center;
   color: var(--grey-4);
-  cursor: help;
+  cursor: pointer;
+  user-select: none;
   align-self: center;
 }
 .chart-info:hover { color: var(--grey-6); border-color: var(--grey-5); }
-#swarm-tip .tip-note { max-width: 340px; white-space: normal; color: var(--grey-5); margin-bottom: 4px; line-height: 1.45; }
-#swarm-tip .tip-sec { max-width: 340px; white-space: normal; margin-top: 5px; padding-top: 4px; border-top: 1px solid var(--hairline); line-height: 1.42; color: var(--grey-5); }
+.chart-info.is-pinned {
+  color: var(--accent);
+  border-color: var(--accent);
+  background: rgba(182, 255, 60, 0.14);
+}
+#swarm-tip .tip-note { max-width: 380px; white-space: normal; color: var(--grey-5); margin-bottom: 4px; line-height: 1.5; word-break: break-word; }
+#swarm-tip .tip-sec { max-width: 380px; white-space: normal; margin-top: 5px; padding-top: 4px; border-top: 1px solid var(--hairline); line-height: 1.48; color: var(--grey-5); word-break: break-word; }
 #swarm-tip .tip-lbl { display: inline-block; color: var(--grey-4); font-size: 9px; text-transform: uppercase; letter-spacing: 0.06em; margin-right: 6px; }
 #swarm-tip .tip-status { display: flex; align-items: center; justify-content: space-between; gap: 10px; font-size: 10px; margin-bottom: 4px; }
 #swarm-tip .tip-status.health-ok { color: var(--positive); }
 #swarm-tip .tip-status.health-warn { color: #ffd166; }
 #swarm-tip .tip-status.health-bad { color: var(--negative); }
-#swarm-tip .tip-key { color: var(--grey-4); font-size: 10px; margin-top: 5px; padding-top: 4px; border-top: 1px solid var(--hairline); }
+#swarm-tip .tip-key { color: var(--grey-4); font-size: 10px; margin-top: 5px; padding-top: 4px; border-top: 1px solid var(--hairline); word-break: break-word; }
+#swarm-tip .tip-pinbar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: -6px -8px 6px;
+  padding: 5px 8px;
+  background: var(--grey-2);
+  border-bottom: 1px solid var(--hairline);
+  font-size: 10px;
+  color: var(--grey-4);
+  user-select: none;
+}
+#swarm-tip .tip-pinbar-state { color: var(--accent); flex: 1; white-space: nowrap; }
+#swarm-tip .tip-pin-btn {
+  background: transparent;
+  border: 1px solid var(--grey-3);
+  color: var(--grey-5);
+  font: 500 10px var(--font-mono);
+  padding: 1px 6px;
+  line-height: 1.3;
+  cursor: pointer;
+}
+#swarm-tip .tip-pin-btn:hover { color: var(--grey-6); border-color: var(--grey-5); }
+#swarm-tip .tip-pin-btn.copied { color: var(--accent); border-color: var(--accent); }
 /* several eval envs follow one another, a rule between them */
 .eval-env + .eval-env { border-top: 2px solid var(--grey-3); padding-top: 22px; margin-top: 10px; }
 .tm-note { font-size: 10px; margin-top: 4px; }
@@ -484,15 +514,29 @@ details.section[open] .sec-chev { transform: rotate(90deg); }
 .const-chip .k { color: var(--grey-4); font-size: 10px; text-transform: uppercase; letter-spacing: 0.05em; margin-right: 8px; }
 .dp-count { fill: var(--grey-5); font-size: 10px; }
 #swarm-tip {
-  position: absolute;
-  z-index: 50;
+  position: fixed;
+  z-index: 60;
   pointer-events: none;
   background: var(--grey-1);
   border: 1px solid var(--grey-3);
   padding: 6px 8px;
   min-width: 160px;
-  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
+  max-width: min(400px, calc(100vw - 16px));
+  max-height: 72vh;
+  overflow-y: auto;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.55);
   font-size: 11px;
+}
+#swarm-tip.pinned {
+  pointer-events: auto;
+  user-select: text;
+  -webkit-user-select: text;
+  cursor: text;
+  border-color: var(--accent);
+}
+#swarm-tip.pinned .tip-body {
+  user-select: text;
+  -webkit-user-select: text;
 }
 #swarm-tip .tip-head { color: var(--accent); margin-bottom: 4px; }
 #swarm-tip .tip-row { display: flex; justify-content: space-between; gap: 14px; }
