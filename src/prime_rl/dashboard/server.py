@@ -661,6 +661,13 @@ def _augment_tinker_metric_row(row: dict, scope: str) -> dict:
     grad_norm = row.get("grad_norm")
     if isinstance(grad_norm, (int, float)):
         row.setdefault("optim/grad_norm", grad_norm)
+    for bare_k, scoped_k in (
+        ("kl_pre_post_v1", "optim/kl_pre_post_v1"),
+        ("kl_pre_post_v2", "optim/kl_pre_post_v2"),
+    ):
+        val = row.get(bare_k)
+        if isinstance(val, (int, float)):
+            row.setdefault(scoped_k, val)
     entropy = row.get("optim/entropy")
     if isinstance(entropy, (int, float)):
         row.setdefault("entropy/all/mean", entropy)
