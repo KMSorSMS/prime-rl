@@ -29,6 +29,7 @@
   </nav>
   <label class="toggle" title="apply agent view commands as they arrive"><input type="checkbox" id="follow-toggle" checked><span class="dot"></span>follow</label>
   <label class="toggle" title="poll for updates"><input type="checkbox" id="live-toggle" checked><span class="dot"></span>live</label>
+  <button id="overrides-btn" class="btn overrides-btn" type="button" title="管理自定义告警阈值与指标文案">⚙ 设置<span id="overrides-count" class="badge" hidden></span></button>
   <div id="platform-wrap" class="dd-wrap" hidden>
     <a id="platform-link" class="btn platform" target="_blank" rel="noopener">View on Prime<svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M7 17L17 7M9 7h8v8"></path></svg></a>
     <button id="platform-btn" class="btn dd-btn platform" hidden>View on Prime</button>
@@ -172,6 +173,24 @@
 </main>
 
 <div id="swarm-tip" hidden></div>
+<div id="overrides-backdrop" hidden></div>
+<div id="overrides-modal" hidden role="dialog" aria-modal="true" aria-labelledby="ov-modal-title">
+  <div class="ov-head">
+    <span id="ov-modal-title" class="ov-title">自定义告警阈值与指标说明</span>
+    <span id="ov-readonly-pill" class="ov-pill-ro" hidden>只读模式</span>
+    <div class="spacer"></div>
+    <button id="ov-modal-close" class="btn" type="button" title="关闭 (Esc)">✕</button>
+  </div>
+  <div id="ov-modal-body" class="ov-body"></div>
+  <div id="ov-modal-foot" class="ov-foot">
+    <button id="ov-export-btn" class="btn" type="button">导出 JSON</button>
+    <button id="ov-import-btn" class="btn" type="button">导入 JSON</button>
+    <input id="ov-import-input" type="file" accept=".json,application/json" hidden>
+    <div class="spacer"></div>
+    <button id="ov-reset-run-btn" class="btn ov-btn-danger" type="button" hidden>重置当前实验</button>
+    <button id="ov-reset-all-btn" class="btn ov-btn-danger" type="button">全部重置默认</button>
+  </div>
+</div>
 <div id="drawer-backdrop" hidden></div>
 <div id="trace-modal" hidden>
   <aside id="tm-left">

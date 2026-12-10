@@ -65,6 +65,7 @@ def main() -> None:
     p.add_argument("--host", default="0.0.0.0", help="Bind host (default: 0.0.0.0).")
     p.add_argument("--port", type=int, default=7788, help="Bind port (default: 7788).")
     p.add_argument("--no-isolated", action="store_true", help="Allow scanning extra default output directories.")
+    p.add_argument("--read-only", action="store_true", help="Disable editing/saving dashboard threshold & guide overrides.")
     args = p.parse_args()
 
     runs_dir = Path(args.runs_dir).expanduser().resolve()
@@ -75,6 +76,7 @@ def main() -> None:
 
     server.output_dirs = [runs_dir]
     server.isolated = not args.no_isolated
+    server.read_only = args.read_only
     uvicorn.run(server.app, host=args.host, port=args.port, log_level="info")
 
 

@@ -8,6 +8,15 @@ const api = async (path) => {
   if (!res.ok) throw new Error(`${path}: ${res.status} ${await res.text()}`);
   return res.json();
 };
+const apiPut = async (path, body) => {
+  const res = await fetch(path.replace(/^\//, ""), {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  });
+  if (!res.ok) throw new Error(`${path}: ${res.status} ${await res.text()}`);
+  return res.json();
+};
 
 /* accent-first line palette, then the prime-context chart palette */
 const PALETTE = ["#b6ff3c", "#b7a6fa", "#78f8a5", "#fcdaa4", "#4a9eff", "#ff6b4a", "#bcbcbc"];
@@ -75,6 +84,9 @@ const state = {
   },
   report: { loaded: false, files: [], file: null, wanted: null, text: null, mtime: null, citations: {}, order: [], verify: new Map() },
   follow: prefs.follow ?? true,
+  overrides: { version: 1, global: { health: {}, guide: {} }, runs: {} },
+  overridesReadOnly: false,
+  overridesPath: "",
 };
 
 function fmtNum(v) {
@@ -234,6 +246,7 @@ async function selectRun(name, deferTab = false) {
   };
   applyRunTypeControls();
   syncFilterControls();
+  syncOverridesButton();
   renderOverview();
   renderCompareMenu();
   updateHash();
@@ -1413,7 +1426,7 @@ function renderEvalEnv(body, env, filter) {
   return { done: all.length, live: live.length };
 }
 
-let pinnedTip = null; // { key, idx }
+let pinnedTip = null; // { key, idx, editing, anchorEl }
 let tipPointerDownInside = false;
 
 function positionTipAt(clientX, clientY, anchorRect = null) {
@@ -1436,11 +1449,30 @@ function positionTipAt(clientX, clientY, anchorRect = null) {
   tip.style.top = `${top}px`;
 }
 
-function renderPinnedTipHtml(rawHtml) {
+function chartEntryForTipIdx(idx) {
+  return state.metrics.charts.find((e) => e.tipIdx === idx) ?? null;
+}
+
+function renderPinnedTipHtml(rawHtml, pinInfo = null) {
+  const entry = pinInfo ? chartEntryForTipIdx(pinInfo.idx) : null;
+  const keys = entry?.uniqueKeys?.length ? entry.uniqueKeys : pinInfo?.key ? [pinInfo.key] : [];
+  const ovScope = keys.length ? overrideScopeForKeys(keys) : null;
+  const ovPill =
+    ovScope === "run"
+      ? `<span class="tip-ov-badge" title="当前实验已应用自定义设置">已自定义·本实验</span>`
+      : ovScope === "global"
+        ? `<span class="tip-ov-badge" title="已应用全局自定义设置">已自定义·全局</span>`
+        : "";
+  const canEdit = !state.overridesReadOnly && keys.length > 0;
+  const editBtn = canEdit
+    ? `<button type="button" class="tip-pin-btn ov-edit-btn" title="自定义阈值与文案">编辑</button>`
+    : "";
+  const stateLabel = pinInfo?.editing ? "编辑自定义阈值与文案" : "已固定 · 可划选复制";
   return (
     `<div class="tip-pinbar">` +
-    `<span class="tip-pinbar-state">已固定 · 可划选复制</span>` +
-    `<button type="button" class="tip-pin-btn tip-copy-btn">复制</button>` +
+    `<span class="tip-pinbar-state">${stateLabel}</span>` +
+    ovPill +
+    (pinInfo?.editing ? "" : editBtn + `<button type="button" class="tip-pin-btn tip-copy-btn">复制</button>`) +
     `<button type="button" class="tip-pin-btn tip-close-btn" title="关闭 (Esc)">×</button>` +
     `</div>` +
     `<div class="tip-body">${rawHtml}</div>`
@@ -1458,7 +1490,7 @@ function closePinnedTip() {
   if (!pinnedTip) return;
   pinnedTip = null;
   const tip = $("#swarm-tip");
-  tip.classList.remove("pinned");
+  tip.classList.remove("pinned", "editing");
   tip.hidden = true;
   syncPinnedBadge();
 }
@@ -1472,14 +1504,51 @@ function openPinnedTip(infoEl) {
     closePinnedTip();
     return;
   }
-  pinnedTip = { key, idx };
+  pinnedTip = { key, idx, editing: false, anchorEl: infoEl };
   const tip = $("#swarm-tip");
-  tip.innerHTML = renderPinnedTipHtml(rawHtml);
+  tip.innerHTML = renderPinnedTipHtml(rawHtml, pinnedTip);
+  tip.classList.remove("editing");
   tip.classList.add("pinned");
   tip.hidden = false;
   syncPinnedBadge();
   const rect = infoEl.getBoundingClientRect();
   positionTipAt(rect.left, rect.bottom, rect);
+}
+
+function enterTipEditMode() {
+  if (!pinnedTip || state.overridesReadOnly) return;
+  const entry = chartEntryForTipIdx(pinnedTip.idx);
+  const candidateKeys = entry?.uniqueKeys?.length ? entry.uniqueKeys : [pinnedTip.key].filter(Boolean);
+  if (!candidateKeys.length) return;
+  const defaultKey =
+    (entry?.worstKey && candidateKeys.includes(entry.worstKey) ? entry.worstKey : null) ||
+    candidateKeys.find((k) => overrideScopeForKey(k)) ||
+    candidateKeys[0];
+  pinnedTip.editing = true;
+  const tip = $("#swarm-tip");
+  tip.innerHTML = renderPinnedTipHtml("", pinnedTip);
+  tip.classList.add("pinned", "editing");
+  const body = $("#swarm-tip .tip-body");
+  mountOverrideEditor(body, {
+    keys: candidateKeys,
+    initialKey: defaultKey,
+    onSaved: () => exitTipEditMode(),
+    onCancel: () => exitTipEditMode(),
+  });
+  const rect = pinnedTip.anchorEl?.isConnected ? pinnedTip.anchorEl.getBoundingClientRect() : null;
+  if (rect) positionTipAt(rect.left, rect.bottom, rect);
+  else positionTipAt(window.innerWidth / 2 - 240, 80);
+}
+
+function exitTipEditMode() {
+  if (!pinnedTip) return;
+  pinnedTip.editing = false;
+  const rawHtml = paneTips[pinnedTip.idx] ?? "";
+  const tip = $("#swarm-tip");
+  tip.classList.remove("editing");
+  tip.innerHTML = renderPinnedTipHtml(rawHtml, pinnedTip);
+  const rect = pinnedTip.anchorEl?.isConnected ? pinnedTip.anchorEl.getBoundingClientRect() : null;
+  if (rect) positionTipAt(rect.left, rect.bottom, rect);
 }
 
 async function copyTipText(btn) {
@@ -1528,6 +1597,10 @@ $("#swarm-tip").addEventListener("mousedown", () => {
 
 $("#swarm-tip").addEventListener("click", (e) => {
   e.stopPropagation();
+  if (e.target.closest(".ov-edit-btn")) {
+    enterTipEditMode();
+    return;
+  }
   const copyBtn = e.target.closest(".tip-copy-btn");
   if (copyBtn) {
     copyTipText(copyBtn);
@@ -1542,6 +1615,7 @@ document.addEventListener("mousedown", (e) => {
 
 document.addEventListener("click", (e) => {
   if (!pinnedTip) return;
+  if (pinnedTip.editing) return;
   if (tipPointerDownInside) {
     tipPointerDownInside = false;
     return;
@@ -1552,7 +1626,16 @@ document.addEventListener("click", (e) => {
 });
 
 document.addEventListener("keydown", (e) => {
-  if (e.key === "Escape") closePinnedTip();
+  if (e.key !== "Escape") return;
+  if (!$("#overrides-modal").hidden) {
+    closeOverridesModal();
+    return;
+  }
+  if (pinnedTip?.editing) {
+    exitTipEditMode();
+    return;
+  }
+  closePinnedTip();
 });
 
 $("#overview-body").addEventListener("mousemove", (e) => {
@@ -1862,12 +1945,73 @@ const METRIC_HEALTH = {
   "time/sampling_straggler_ratio": { dir: "high", ideal: 1.0, warn: 2.0, bad: 2.5, mode: "spike" },
 };
 
-function healthSpecFor(key) {
+const GUIDE_FIELDS = [
+  ["label", "卡片标题 (label)", "input", "简短英文或中文标题"],
+  ["plain", "一句话直觉 (plain)", "textarea", "用通俗话解释这个指标在测什么"],
+  ["terms", "名称与缩写 (terms)", "textarea", "拆解指标名里的术语与缩写"],
+  ["formula", "数学公式 & 数值感 (formula)", "mono", "使用纯文本/Unicode 公式，如 KL = mean(r - 1 - Δ)"],
+  ["trend", "怎么看趋势 (trend)", "textarea", "正常训练中曲线应如何变化"],
+  ["caveat", "⚠️ 防误判 (caveat)", "textarea", "常见误报场景与对照检查（可留空）"],
+  ["action", "异常排查 (action)", "textarea", "越界或异常时该排查什么、怎么调参"],
+];
+
+function emptyOverrides() {
+  return { version: 1, global: { health: {}, guide: {} }, runs: {} };
+}
+
+function normalizeOverrides(raw) {
+  const base = emptyOverrides();
+  if (!raw || typeof raw !== "object") return base;
+  if (raw.global && typeof raw.global === "object") {
+    base.global.health = { ...(raw.global.health || {}) };
+    base.global.guide = { ...(raw.global.guide || {}) };
+  }
+  if (raw.runs && typeof raw.runs === "object") {
+    for (const [run, scope] of Object.entries(raw.runs)) {
+      if (!scope || typeof scope !== "object") continue;
+      const health = { ...(scope.health || {}) };
+      const guide = { ...(scope.guide || {}) };
+      if (Object.keys(health).length || Object.keys(guide).length) {
+        base.runs[run] = { health, guide };
+      }
+    }
+  }
+  return base;
+}
+
+function cloneOverrides(src = state.overrides) {
+  return normalizeOverrides(JSON.parse(JSON.stringify(src)));
+}
+
+function defaultHealthSpecFor(key) {
   if (METRIC_HEALTH[key]) return METRIC_HEALTH[key];
   if (/\/is_truncated\/mean$/.test(key)) return METRIC_HEALTH["env/all/frac_truncated"];
   if (/\/has_error\/mean$/.test(key)) return { dir: "high", ideal: 0, warn: 0.005, bad: 0.05, mode: "spike" };
   if (/\/is_timeout\/mean$/.test(key)) return { dir: "high", ideal: 0, warn: 0.01, bad: 0.05, mode: "spike" };
   return null;
+}
+
+function rawHealthOverrideFor(key, runName = state.run) {
+  const runOv = runName ? state.overrides.runs?.[runName]?.health?.[key] : null;
+  if (runOv) return { scope: "run", spec: runOv };
+  const globalOv = state.overrides.global?.health?.[key];
+  if (globalOv) return { scope: "global", spec: globalOv };
+  return null;
+}
+
+function isHealthDisabled(key, runName = state.run) {
+  return rawHealthOverrideFor(key, runName)?.spec?.disabled === true;
+}
+
+function healthSpecFor(key, runName = state.run) {
+  const base = defaultHealthSpecFor(key);
+  const ov = rawHealthOverrideFor(key, runName)?.spec;
+  if (!ov) return base;
+  if (ov.disabled === true) return null;
+  const dir = ov.dir ?? base?.dir ?? "high";
+  const merged = { ...(base && base.dir === dir ? base : {}), ...ov, dir };
+  if (!merged.mode) merged.mode = base?.mode ?? "trend";
+  return merged;
 }
 
 function evalMetricHealth(key, val) {
@@ -2026,11 +2170,685 @@ function latestPoint(points) {
 }
 
 /* Full 5-block Chinese metric guide lives in static/metric_guide.js (window.describeMetricKey)
-   so BOTH the Overview tab and every raw key on the Metrics tab share one code-verified dictionary. */
-function describeKey(key) {
+   so BOTH the Overview tab and every raw key on the Metrics tab share one code-verified dictionary.
+   Runtime user overrides (global + per-run) layer non-destructively on top of factory defaults. */
+function defaultDescribeKey(key) {
   const entry = typeof window.describeMetricKey === "function" ? window.describeMetricKey(key) : null;
   if (!entry) return null;
   return { ...entry, info: entry.plain ?? entry.info ?? "" };
+}
+
+function describeKey(key, runName = state.run) {
+  const base = defaultDescribeKey(key);
+  const gOv = state.overrides.global?.guide?.[key];
+  const rOv = runName ? state.overrides.runs?.[runName]?.guide?.[key] : null;
+  if (!base && !gOv && !rOv) return null;
+  const merged = { ...(base || { label: key }), ...(gOv || {}), ...(rOv || {}) };
+  merged.info = merged.plain ?? merged.info ?? "";
+  return merged;
+}
+
+function overrideScopeForKey(key, runName = state.run) {
+  if (!key) return null;
+  const rs = runName ? state.overrides.runs?.[runName] : null;
+  if (rs?.health?.[key] || rs?.guide?.[key]) return "run";
+  const gs = state.overrides.global;
+  if (gs?.health?.[key] || gs?.guide?.[key]) return "global";
+  return null;
+}
+
+function overrideScopeForKeys(keys, runName = state.run) {
+  let found = null;
+  for (const k of keys || []) {
+    const s = overrideScopeForKey(k, runName);
+    if (s === "run") return "run";
+    if (s === "global") found = "global";
+  }
+  return found;
+}
+
+function countScopeKeys(scopeObj) {
+  if (!scopeObj) return 0;
+  return new Set([...Object.keys(scopeObj.health || {}), ...Object.keys(scopeObj.guide || {})]).size;
+}
+
+function countOverrides(runName = state.run) {
+  const globalN = countScopeKeys(state.overrides.global);
+  const runN = runName ? countScopeKeys(state.overrides.runs?.[runName]) : 0;
+  let allRunsN = 0;
+  for (const scope of Object.values(state.overrides.runs || {})) allRunsN += countScopeKeys(scope);
+  return { globalN, runN, allRunsN, total: globalN + allRunsN, activeTotal: globalN + runN };
+}
+
+function syncOverridesButton() {
+  const btn = $("#overrides-btn");
+  const badge = $("#overrides-count");
+  if (!btn || !badge) return;
+  const { activeTotal, total } = countOverrides();
+  const shown = activeTotal || total;
+  badge.hidden = shown === 0;
+  badge.textContent = String(shown);
+  btn.title = state.overridesReadOnly
+    ? "自定义阈值与指标说明（当前为只读模式）"
+    : `管理自定义告警阈值与指标文案（当前生效 ${activeTotal} 项，总计 ${total} 项）`;
+}
+
+async function loadOverrides() {
+  try {
+    const res = await api("/api/overrides");
+    state.overrides = normalizeOverrides(res.overrides);
+    state.overridesReadOnly = !!res.read_only;
+    state.overridesPath = res.path || "";
+  } catch (err) {
+    console.warn("failed to load overrides", err);
+    state.overrides = emptyOverrides();
+  }
+  syncOverridesButton();
+}
+
+async function saveOverrides(nextOverrides, toastText = "已保存自定义设置") {
+  const res = await apiPut("/api/overrides", { overrides: nextOverrides });
+  state.overrides = normalizeOverrides(res.overrides);
+  state.overridesReadOnly = !!res.read_only;
+  state.overridesPath = res.path || state.overridesPath;
+  applyOverridesAndRefresh();
+  if (toastText) toastMsg(toastText);
+  return state.overrides;
+}
+
+function applyOverridesAndRefresh() {
+  syncOverridesButton();
+  for (const entry of state.metrics.charts) {
+    entry.described = describeKey(entry.key) ?? { label: entry.title || entry.key, plain: "" };
+    entry.tipLabel = entry.multiGradNorm ? "grad norm (pre / post)" : entry.described.label || entry.title;
+    const newLabel =
+      metricsMode() === "overview"
+        ? entry.multiGradNorm
+          ? "grad norm (pre / post)"
+          : entry.described.label
+            ? entry.described.label + (entry.panel?.tagAgent && entry.described.agent ? ` · ${entry.described.agent}` : "")
+            : entry.title
+        : entry.title;
+    entry.label = newLabel;
+    const titleEl = entry.card.querySelector(".chart-title");
+    if (titleEl) titleEl.textContent = newLabel;
+    const infoEl = entry.card.querySelector(".chart-info");
+    if (infoEl) infoEl.classList.toggle("has-override", !!overrideScopeForKeys(entry.uniqueKeys));
+    if (entry.u) {
+      updateChart(entry);
+      entry.u.redraw();
+    }
+  }
+  if (state.tab === "overview" && state.meta?.type !== "eval" && state.metrics.loaded) {
+    updateTrainHead();
+  }
+  if (pinnedTip && !pinnedTip.editing) {
+    const tip = $("#swarm-tip");
+    const rawHtml = paneTips[pinnedTip.idx] ?? "";
+    if (!tip.hidden && rawHtml) {
+      tip.innerHTML = renderPinnedTipHtml(rawHtml, pinnedTip);
+    }
+  }
+}
+
+function healthSpecsEqual(a, b) {
+  if (!a && !b) return true;
+  if (!a || !b) return false;
+  if (!!a.disabled !== !!b.disabled) return false;
+  if (a.disabled) return true;
+  const norm = (x) => ({
+    dir: x.dir ?? "high",
+    mode: x.mode ?? "trend",
+    ideal: x.ideal ?? null,
+    warn: x.warn ?? null,
+    bad: x.bad ?? null,
+  });
+  return JSON.stringify(norm(a)) === JSON.stringify(norm(b));
+}
+
+function parseOptionalNum(str) {
+  const s = String(str ?? "").trim();
+  if (!s) return null;
+  const n = Number(s);
+  return Number.isFinite(n) ? n : NaN;
+}
+
+function mountOverrideEditor(container, { keys, initialKey, initialScope = null, onSaved, onCancel }) {
+  let curKey = initialKey || keys[0];
+  let curScope =
+    initialScope ||
+    (state.run && (state.overrides.runs?.[state.run]?.health?.[curKey] || state.overrides.runs?.[state.run]?.guide?.[curKey])
+      ? "run"
+      : state.overrides.global?.health?.[curKey] || state.overrides.global?.guide?.[curKey]
+        ? "global"
+        : state.run
+          ? "run"
+          : "global");
+
+  function render() {
+    const scopeObj =
+      curScope === "run" && state.run
+        ? state.overrides.runs?.[state.run] ?? { health: {}, guide: {} }
+        : state.overrides.global;
+    const otherScope = curScope === "run" ? "global" : "run";
+    const otherScopeObj =
+      otherScope === "run" && state.run
+        ? state.overrides.runs?.[state.run] ?? { health: {}, guide: {} }
+        : state.overrides.global;
+    const hasInCurScope = !!(scopeObj.health?.[curKey] || scopeObj.guide?.[curKey]);
+    const hasInOtherScope = !!(otherScopeObj.health?.[curKey] || otherScopeObj.guide?.[curKey]);
+
+    const defHealth = defaultHealthSpecFor(curKey);
+    const curHealthOv = scopeObj.health?.[curKey] ?? null;
+    const effectiveHealth = curHealthOv
+      ? curHealthOv.disabled
+        ? { disabled: true }
+        : { ...(defHealth && defHealth.dir === (curHealthOv.dir ?? defHealth.dir) ? defHealth : {}), ...curHealthOv }
+      : defHealth;
+    const healthEnabled = !(effectiveHealth?.disabled === true) && !!effectiveHealth;
+    const dir = effectiveHealth && !effectiveHealth.disabled ? effectiveHealth.dir ?? "high" : defHealth?.dir ?? "high";
+    const mode = effectiveHealth && !effectiveHealth.disabled ? effectiveHealth.mode ?? "trend" : defHealth?.mode ?? "trend";
+    const idealVal = effectiveHealth && !effectiveHealth.disabled && effectiveHealth.ideal != null ? effectiveHealth.ideal : "";
+    const warnVal =
+      effectiveHealth && !effectiveHealth.disabled && effectiveHealth.warn != null && !Array.isArray(effectiveHealth.warn)
+        ? effectiveHealth.warn
+        : "";
+    const badVal =
+      effectiveHealth && !effectiveHealth.disabled && effectiveHealth.bad != null && !Array.isArray(effectiveHealth.bad)
+        ? effectiveHealth.bad
+        : "";
+    const warnLo = Array.isArray(effectiveHealth?.warn) ? effectiveHealth.warn[0] : "";
+    const warnHi = Array.isArray(effectiveHealth?.warn) ? effectiveHealth.warn[1] : "";
+    const badLo = Array.isArray(effectiveHealth?.bad) ? effectiveHealth.bad[0] : "";
+    const badHi = Array.isArray(effectiveHealth?.bad) ? effectiveHealth.bad[1] : "";
+
+    const defGuide = defaultDescribeKey(curKey) ?? { label: curKey };
+    const curGuideOv = scopeObj.guide?.[curKey] ?? {};
+    const mergedGuide = { ...defGuide, ...curGuideOv };
+    const hasGuideOv = Object.keys(curGuideOv).length > 0;
+    const openGuideByDefault = hasGuideOv || !defHealth;
+
+    const keyHeader =
+      keys.length > 1
+        ? `<select class="ov-key-select" data-ov="key">` +
+          keys
+            .map((k) => {
+              const mark = overrideScopeForKey(k) ? " ★" : "";
+              return `<option value="${esc(k)}"${k === curKey ? " selected" : ""}>${esc(k)}${mark}</option>`;
+            })
+            .join("") +
+          `</select>`
+        : `<span class="ov-key-pill">${esc(curKey)}</span>`;
+
+    const defHint = defHealth
+      ? `出厂默认：${defHealth.dir} · ${defHealth.mode === "spike" ? "近20步P90" : "近5步中位数"} · ${formatHealthRange(defHealth)}`
+      : "出厂默认：无内置告警阈值（可勾选启用为其新增阈值）";
+
+    const otherNote = hasInOtherScope
+      ? `<div class="ov-other-scope-note">${
+          otherScope === "run"
+            ? `提示：当前实验（${esc(state.run)}）也存在此指标的专属覆盖，优先级高于全局设置。`
+            : "提示：全局设置中也存在此指标的覆盖；当前实验专属设置会优先于全局生效。"
+        }</div>`
+      : "";
+
+    const threshInputs =
+      dir === "band"
+        ? `<div class="ov-grid">` +
+          `<div class="ov-field"><label>正常下限 (warn lo)</label><input type="text" data-ov="warn-lo" value="${esc(warnLo)}" placeholder="如 0.02"></div>` +
+          `<div class="ov-field"><label>正常上限 (warn hi)</label><input type="text" data-ov="warn-hi" value="${esc(warnHi)}" placeholder="如 1.5"></div>` +
+          `<div class="ov-field"><label>告警下限 (bad lo)</label><input type="text" data-ov="bad-lo" value="${esc(badLo)}" placeholder="如 0.008"></div>` +
+          `<div class="ov-field"><label>告警上限 (bad hi)</label><input type="text" data-ov="bad-hi" value="${esc(badHi)}" placeholder="如 2.5"></div>` +
+          `</div>` +
+          `<div class="ov-field"><label>理想值 (ideal，可选)</label><input type="text" data-ov="ideal" value="${esc(idealVal)}" placeholder="留空表示不画理想线"></div>`
+        : `<div class="ov-grid-3">` +
+          `<div class="ov-field"><label>警惕 (${dir === "low" ? "≤" : "≥"} warn)</label><input type="text" data-ov="warn" value="${esc(warnVal)}" placeholder="如 0.1"></div>` +
+          `<div class="ov-field"><label>告警 (${dir === "low" ? "≤" : "≥"} bad)</label><input type="text" data-ov="bad" value="${esc(badVal)}" placeholder="如 0.2"></div>` +
+          `<div class="ov-field"><label>理想值 (ideal，可选)</label><input type="text" data-ov="ideal" value="${esc(idealVal)}" placeholder="可留空"></div>` +
+          `</div>`;
+
+    const guideFieldsHtml = GUIDE_FIELDS.map(([field, lbl, kind, ph]) => {
+      const val = mergedGuide[field] ?? "";
+      if (kind === "input") {
+        return `<div class="ov-field"><label>${esc(lbl)}</label><input type="text" data-guide="${field}" value="${esc(val)}" placeholder="${esc(ph)}"></div>`;
+      }
+      return `<div class="ov-field"><label>${esc(lbl)}</label><textarea class="${kind === "mono" ? "ov-mono" : ""}" data-guide="${field}" placeholder="${esc(ph)}">${esc(val)}</textarea></div>`;
+    }).join("");
+
+    container.innerHTML =
+      `<div class="ov-editor">` +
+      `<div class="ov-row-bar">` +
+      keyHeader +
+      `<div class="ov-scope-seg" role="group" aria-label="生效范围">` +
+      `<button type="button" data-scope="run" class="${curScope === "run" ? "active" : ""}"${state.run ? "" : " disabled"} title="${esc(state.run || "无当前实验")}">仅当前实验</button>` +
+      `<button type="button" data-scope="global" class="${curScope === "global" ? "active" : ""}" title="对全部实验生效">全局生效</button>` +
+      `</div>` +
+      `</div>` +
+      otherNote +
+      `<div class="ov-section">` +
+      `<div class="ov-section-head">` +
+      `<span>告警阈值</span>` +
+      `<label class="ov-check"><input type="checkbox" data-ov="enabled"${healthEnabled ? " checked" : ""}> 启用告警（取消勾选即静音）</label>` +
+      `</div>` +
+      `<div class="ov-default-hint">${esc(defHint)}</div>` +
+      `<div data-ov="thresh-fields"${healthEnabled ? "" : " hidden"}>` +
+      `<div class="ov-grid" style="margin-bottom:7px;">` +
+      `<div class="ov-field"><label>判定方向</label><select data-ov="dir">` +
+      `<option value="high"${dir === "high" ? " selected" : ""}>越大越差 (≥ warn / bad)</option>` +
+      `<option value="low"${dir === "low" ? " selected" : ""}>越小越差 (≤ warn / bad)</option>` +
+      `<option value="band"${dir === "band" ? " selected" : ""}>区间正常 ([lo, hi])</option>` +
+      `</select></div>` +
+      `<div class="ov-field"><label>窗口判定模式</label><select data-ov="mode">` +
+      `<option value="trend"${mode === "trend" ? " selected" : ""}>近 5 步中位数 (trend)</option>` +
+      `<option value="spike"${mode === "spike" ? " selected" : ""}>近 20 步 P90 (spike)</option>` +
+      `</select></div>` +
+      `</div>` +
+      `<div data-ov="thresh-nums">${threshInputs}</div>` +
+      `</div>` +
+      `</div>` +
+      `<details class="ov-details"${openGuideByDefault ? " open" : ""}>` +
+      `<summary><span>中文释义与公式编辑${hasGuideOv ? "（已自定义）" : ""}</span><span class="muted" style="font-weight:400;font-size:10px;">仅保存修改过的字段</span></summary>` +
+      `<div class="ov-details-body">${guideFieldsHtml}</div>` +
+      `</details>` +
+      `<div class="ov-error" data-ov="err" hidden></div>` +
+      `<div class="ov-actions">` +
+      `<button type="button" class="btn ov-btn-primary" data-ov="save">保存并生效</button>` +
+      `<button type="button" class="btn ov-btn-danger" data-ov="reset"${hasInCurScope ? "" : " disabled"} title="清除该指标在当前作用域下的自定义覆盖">重置此项</button>` +
+      `<div class="spacer"></div>` +
+      `<button type="button" class="btn" data-ov="cancel">取消</button>` +
+      `</div>` +
+      `</div>`;
+
+    const showErr = (msg) => {
+      const el = container.querySelector('[data-ov="err"]');
+      if (!el) return;
+      el.textContent = msg;
+      el.hidden = !msg;
+    };
+
+    const keySel = container.querySelector('[data-ov="key"]');
+    if (keySel) {
+      keySel.addEventListener("change", () => {
+        curKey = keySel.value;
+        render();
+      });
+    }
+    container.querySelectorAll(".ov-scope-seg button").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        if (btn.disabled) return;
+        curScope = btn.dataset.scope;
+        render();
+      });
+    });
+
+    const enabledCb = container.querySelector('[data-ov="enabled"]');
+    const threshWrap = container.querySelector('[data-ov="thresh-fields"]');
+    enabledCb?.addEventListener("change", () => {
+      threshWrap.hidden = !enabledCb.checked;
+    });
+
+    const dirSel = container.querySelector('[data-ov="dir"]');
+    dirSel?.addEventListener("change", () => {
+      const nextDir = dirSel.value;
+      const numsEl = container.querySelector('[data-ov="thresh-nums"]');
+      if (!numsEl) return;
+      numsEl.innerHTML =
+        nextDir === "band"
+          ? `<div class="ov-grid">` +
+            `<div class="ov-field"><label>正常下限 (warn lo)</label><input type="text" data-ov="warn-lo" value="" placeholder="如 0.02"></div>` +
+            `<div class="ov-field"><label>正常上限 (warn hi)</label><input type="text" data-ov="warn-hi" value="" placeholder="如 1.5"></div>` +
+            `<div class="ov-field"><label>告警下限 (bad lo)</label><input type="text" data-ov="bad-lo" value="" placeholder="如 0.008"></div>` +
+            `<div class="ov-field"><label>告警上限 (bad hi)</label><input type="text" data-ov="bad-hi" value="" placeholder="如 2.5"></div>` +
+            `</div>` +
+            `<div class="ov-field"><label>理想值 (ideal，可选)</label><input type="text" data-ov="ideal" value="" placeholder="留空表示不画理想线"></div>`
+          : `<div class="ov-grid-3">` +
+            `<div class="ov-field"><label>警惕 (${nextDir === "low" ? "≤" : "≥"} warn)</label><input type="text" data-ov="warn" value="" placeholder="如 0.1"></div>` +
+            `<div class="ov-field"><label>告警 (${nextDir === "low" ? "≤" : "≥"} bad)</label><input type="text" data-ov="bad" value="" placeholder="如 0.2"></div>` +
+            `<div class="ov-field"><label>理想值 (ideal，可选)</label><input type="text" data-ov="ideal" value="" placeholder="可留空"></div>` +
+            `</div>`;
+    });
+
+    container.querySelector('[data-ov="cancel"]')?.addEventListener("click", () => onCancel?.());
+
+    container.querySelector('[data-ov="reset"]')?.addEventListener("click", async (e) => {
+      const btn = e.currentTarget;
+      btn.disabled = true;
+      showErr("");
+      try {
+        const next = cloneOverrides();
+        const target = curScope === "run" && state.run ? next.runs[state.run] : next.global;
+        if (target) {
+          delete target.health[curKey];
+          delete target.guide[curKey];
+          if (curScope === "run" && state.run && !Object.keys(target.health).length && !Object.keys(target.guide).length) {
+            delete next.runs[state.run];
+          }
+        }
+        await saveOverrides(next, `已重置 ${curKey} 为出厂默认`);
+        onSaved?.();
+      } catch (err) {
+        showErr(`重置失败：${err.message}`);
+        btn.disabled = false;
+      }
+    });
+
+    container.querySelector('[data-ov="save"]')?.addEventListener("click", async (e) => {
+      const btn = e.currentTarget;
+      showErr("");
+      let nextHealthSpec = null;
+      if (!enabledCb.checked) {
+        if (defHealth) nextHealthSpec = { disabled: true };
+        else nextHealthSpec = null;
+      } else {
+        const d = container.querySelector('[data-ov="dir"]').value;
+        const m = container.querySelector('[data-ov="mode"]').value;
+        const ideal = parseOptionalNum(container.querySelector('[data-ov="ideal"]')?.value);
+        if (Number.isNaN(ideal)) {
+          showErr("理想值 (ideal) 必须是合法数字或留空");
+          return;
+        }
+        const spec = { dir: d, mode: m };
+        if (ideal != null) spec.ideal = ideal;
+        if (d === "band") {
+          const wLo = parseOptionalNum(container.querySelector('[data-ov="warn-lo"]')?.value);
+          const wHi = parseOptionalNum(container.querySelector('[data-ov="warn-hi"]')?.value);
+          const bLo = parseOptionalNum(container.querySelector('[data-ov="bad-lo"]')?.value);
+          const bHi = parseOptionalNum(container.querySelector('[data-ov="bad-hi"]')?.value);
+          if ([wLo, wHi, bLo, bHi].some((v) => Number.isNaN(v))) {
+            showErr("区间上下限必须是合法数字或留空");
+            return;
+          }
+          if ((wLo == null) !== (wHi == null)) {
+            showErr("正常区间的下限和上限需成对填写");
+            return;
+          }
+          if ((bLo == null) !== (bHi == null)) {
+            showErr("告警区间的下限和上限需成对填写");
+            return;
+          }
+          if (wLo != null && wLo >= wHi) {
+            showErr("正常下限必须小于正常上限");
+            return;
+          }
+          if (bLo != null && bLo >= bHi) {
+            showErr("告警下限必须小于告警上限");
+            return;
+          }
+          if (wLo == null && bLo == null) {
+            showErr("请至少填写一组正常或告警区间");
+            return;
+          }
+          if (wLo != null) spec.warn = [wLo, wHi];
+          if (bLo != null) spec.bad = [bLo, bHi];
+        } else {
+          const w = parseOptionalNum(container.querySelector('[data-ov="warn"]')?.value);
+          const b = parseOptionalNum(container.querySelector('[data-ov="bad"]')?.value);
+          if (Number.isNaN(w) || Number.isNaN(b)) {
+            showErr("警惕 / 告警阈值必须是合法数字或留空");
+            return;
+          }
+          if (w == null && b == null) {
+            showErr("请至少填写警惕 (warn) 或告警 (bad) 阈值");
+            return;
+          }
+          if (w != null && b != null) {
+            if (d === "high" && b < w) {
+              showErr("“越大越差”模式下，告警值 (bad) 不能小于警惕值 (warn)");
+              return;
+            }
+            if (d === "low" && b > w) {
+              showErr("“越小越差”模式下，告警值 (bad) 不能大于警惕值 (warn)");
+              return;
+            }
+          }
+          if (w != null) spec.warn = w;
+          if (b != null) spec.bad = b;
+        }
+        nextHealthSpec = healthSpecsEqual(spec, defHealth) ? null : spec;
+      }
+
+      const nextGuideDiff = {};
+      for (const [field] of GUIDE_FIELDS) {
+        const el = container.querySelector(`[data-guide="${field}"]`);
+        if (!el) continue;
+        const val = el.value;
+        const defVal = defGuide[field] ?? "";
+        if (val !== defVal) nextGuideDiff[field] = val;
+      }
+
+      const next = cloneOverrides();
+      let target;
+      if (curScope === "run" && state.run) {
+        if (!next.runs[state.run]) next.runs[state.run] = { health: {}, guide: {} };
+        target = next.runs[state.run];
+      } else {
+        target = next.global;
+      }
+      if (nextHealthSpec) target.health[curKey] = nextHealthSpec;
+      else delete target.health[curKey];
+
+      if (Object.keys(nextGuideDiff).length) target.guide[curKey] = nextGuideDiff;
+      else delete target.guide[curKey];
+
+      if (curScope === "run" && state.run && !Object.keys(target.health).length && !Object.keys(target.guide).length) {
+        delete next.runs[state.run];
+      }
+
+      btn.disabled = true;
+      try {
+        const scopeLabel = curScope === "run" && state.run ? "当前实验" : "全局";
+        await saveOverrides(next, `已保存 ${curKey}（${scopeLabel}）`);
+        onSaved?.();
+      } catch (err) {
+        showErr(`保存失败：${err.message}`);
+        btn.disabled = false;
+      }
+    });
+  }
+
+  render();
+}
+
+function summarizeOverrideItem(key, healthOv, guideOv) {
+  const tags = [];
+  const parts = [];
+  if (healthOv) {
+    if (healthOv.disabled) {
+      tags.push(`<span class="ov-tag muted-tag">已静音</span>`);
+      parts.push("已关闭该指标告警");
+    } else {
+      tags.push(`<span class="ov-tag health">阈值</span>`);
+      const def = defaultHealthSpecFor(key);
+      const merged = { ...(def && def.dir === (healthOv.dir ?? def.dir) ? def : {}), ...healthOv };
+      parts.push(formatHealthRange(merged) || JSON.stringify(healthOv));
+    }
+  }
+  if (guideOv && Object.keys(guideOv).length) {
+    tags.push(`<span class="ov-tag guide">文案 (${Object.keys(guideOv).length})</span>`);
+    parts.push(`改了字段：${Object.keys(guideOv).join(", ")}`);
+  }
+  return { tagsHtml: tags.join(""), summary: parts.join(" ｜ ") };
+}
+
+function openOverridesModal() {
+  closePinnedTip();
+  $("#overrides-backdrop").hidden = false;
+  $("#overrides-modal").hidden = false;
+  renderOverridesModal();
+}
+
+function closeOverridesModal() {
+  $("#overrides-backdrop").hidden = true;
+  $("#overrides-modal").hidden = true;
+}
+
+function renderOverridesModal() {
+  const body = $("#ov-modal-body");
+  const roPill = $("#ov-readonly-pill");
+  const importBtn = $("#ov-import-btn");
+  const resetRunBtn = $("#ov-reset-run-btn");
+  const resetAllBtn = $("#ov-reset-all-btn");
+  if (!body) return;
+  roPill.hidden = !state.overridesReadOnly;
+  importBtn.disabled = state.overridesReadOnly;
+
+  const { globalN, runN, total } = countOverrides();
+  resetRunBtn.hidden = !state.run || runN === 0;
+  resetRunBtn.disabled = state.overridesReadOnly;
+  resetAllBtn.disabled = state.overridesReadOnly || total === 0;
+
+  const renderScopeSection = (title, scopeType, runKey, scopeObj) => {
+    const keys = [...new Set([...Object.keys(scopeObj?.health || {}), ...Object.keys(scopeObj?.guide || {})])].sort();
+    if (!keys.length) return "";
+    const rows = keys
+      .map((k) => {
+        const { tagsHtml, summary } = summarizeOverrideItem(k, scopeObj.health?.[k], scopeObj.guide?.[k]);
+        const editBtn = !state.overridesReadOnly
+          ? `<button type="button" class="btn" data-ov-act="edit" data-scope="${scopeType}" data-run="${esc(runKey || "")}" data-key="${esc(k)}">编辑</button>`
+          : "";
+        const delBtn = !state.overridesReadOnly
+          ? `<button type="button" class="btn ov-btn-danger" data-ov-act="reset" data-scope="${scopeType}" data-run="${esc(runKey || "")}" data-key="${esc(k)}">重置</button>`
+          : "";
+        return (
+          `<div class="ov-item">` +
+          `<div class="ov-item-main">` +
+          `<div class="ov-item-key">${esc(k)}<span class="ov-item-tags">${tagsHtml}</span></div>` +
+          `<div class="ov-item-summary">${esc(summary)}</div>` +
+          `</div>` +
+          editBtn +
+          delBtn +
+          `</div>`
+        );
+      })
+      .join("");
+    return `<div><div class="ov-group-title"><span>${esc(title)}</span><span>${keys.length} 项</span></div><div class="ov-list">${rows}</div></div>`;
+  };
+
+  const sections = [];
+  if (state.run && state.overrides.runs?.[state.run]) {
+    sections.push(renderScopeSection(`当前实验专属（${state.run}）`, "run", state.run, state.overrides.runs[state.run]));
+  }
+  if (globalN > 0) {
+    sections.push(renderScopeSection("全局自定义（所有实验）", "global", "", state.overrides.global));
+  }
+  for (const [rName, scopeObj] of Object.entries(state.overrides.runs || {})) {
+    if (rName === state.run) continue;
+    sections.push(renderScopeSection(`其他实验专属（${rName}）`, "run", rName, scopeObj));
+  }
+
+  const content = sections.filter(Boolean).length
+    ? sections.join("")
+    : `<div class="ov-empty">当前尚未保存任何自定义项，全部指标均使用出厂默认阈值与文案。<br>点击任意指标卡片右上角的 <strong>(i)</strong> → <strong>编辑</strong>，即可在线修改告警阈值、静音告警或编辑中文说明。</div>`;
+
+  const pathNote = state.overridesPath
+    ? `<div class="ov-path-note">持久化文件：${esc(state.overridesPath)}</div>`
+    : "";
+
+  body.innerHTML = content + pathNote;
+
+  body.querySelectorAll("[data-ov-act='edit']").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const k = btn.dataset.key;
+      const sc = btn.dataset.scope;
+      const rName = btn.dataset.run;
+      if (sc === "run" && rName && rName !== state.run) {
+        toastMsg(`请先切换到实验 ${rName} 再编辑其专属覆盖`);
+        return;
+      }
+      mountOverrideEditor(body, {
+        keys: [k],
+        initialKey: k,
+        initialScope: sc,
+        onSaved: () => renderOverridesModal(),
+        onCancel: () => renderOverridesModal(),
+      });
+    });
+  });
+
+  body.querySelectorAll("[data-ov-act='reset']").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      const k = btn.dataset.key;
+      const sc = btn.dataset.scope;
+      const rName = btn.dataset.run;
+      const next = cloneOverrides();
+      const target = sc === "run" ? next.runs[rName] : next.global;
+      if (target) {
+        delete target.health[k];
+        delete target.guide[k];
+        if (sc === "run" && !Object.keys(target.health).length && !Object.keys(target.guide).length) {
+          delete next.runs[rName];
+        }
+      }
+      try {
+        await saveOverrides(next, `已重置 ${k} 为出厂默认`);
+        renderOverridesModal();
+      } catch (err) {
+        toastMsg(`重置失败：${err.message}`);
+      }
+    });
+  });
+}
+
+function wireOverridesModal() {
+  $("#overrides-btn")?.addEventListener("click", openOverridesModal);
+  $("#ov-modal-close")?.addEventListener("click", closeOverridesModal);
+  $("#overrides-backdrop")?.addEventListener("click", closeOverridesModal);
+
+  $("#ov-export-btn")?.addEventListener("click", () => {
+    const blob = new Blob([JSON.stringify(state.overrides, null, 2) + "\n"], { type: "application/json" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = "dashboard-overrides.json";
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
+    toastMsg("已导出 dashboard-overrides.json");
+  });
+
+  $("#ov-import-btn")?.addEventListener("click", () => {
+    if (state.overridesReadOnly) return;
+    $("#ov-import-input").value = "";
+    $("#ov-import-input").click();
+  });
+
+  $("#ov-import-input")?.addEventListener("change", async (e) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    try {
+      const parsed = JSON.parse(await file.text());
+      const normalized = normalizeOverrides(parsed.overrides ?? parsed);
+      await saveOverrides(normalized, "已导入并应用自定义配置");
+      renderOverridesModal();
+    } catch (err) {
+      toastMsg(`导入失败：${err.message}`);
+    }
+  });
+
+  $("#ov-reset-run-btn")?.addEventListener("click", async () => {
+    if (!state.run || state.overridesReadOnly) return;
+    if (!confirm(`确定重置实验「${state.run}」的所有专属自定义阈值与文案？`)) return;
+    const next = cloneOverrides();
+    delete next.runs[state.run];
+    try {
+      await saveOverrides(next, `已重置 ${state.run} 的所有专属自定义`);
+      renderOverridesModal();
+    } catch (err) {
+      toastMsg(`重置失败：${err.message}`);
+    }
+  });
+
+  $("#ov-reset-all-btn")?.addEventListener("click", async () => {
+    if (state.overridesReadOnly) return;
+    if (!confirm("确定清空全部全局与各实验的自定义阈值和文案，恢复为出厂默认？")) return;
+    try {
+      await saveOverrides(emptyOverrides(), "已全部恢复为出厂默认");
+      renderOverridesModal();
+    } catch (err) {
+      toastMsg(`重置失败：${err.message}`);
+    }
+  });
 }
 
 /* Structured 5-block card for Overview & Metrics (i) popups:
@@ -2670,7 +3488,7 @@ function renderPanelCard(grid, panel, lazy = false) {
   const keys = series.length ? series.map((s) => s.key) : [panel.metric ?? panel.metrics?.[0] ?? ""];
   const uniqueKeys = [...new Set(keys)];
   const key = uniqueKeys.find(describeKey) ?? uniqueKeys[0];
-  const described = describeKey(key);
+  const described = describeKey(key) ?? (key ? { label: title, plain: "" } : null);
   // Distinguish single-series Stability grad_norm from multi-series Optimizer pre/max/post grad_norm
   const multiGradNorm =
     metricsMode() === "overview" && key === "optim/grad_norm" && (panel.metrics?.length ?? 0) > 1;
@@ -2689,11 +3507,15 @@ function renderPanelCard(grid, panel, lazy = false) {
         infoTipHtml(tipLabel, described, key, "", {
           action: described.action,
           allKeys: uniqueKeys,
-          rangeText: formatHealthRange(healthSpecFor(key)),
+          rangeText: isHealthDisabled(key) ? "已静音（关闭告警）" : formatHealthRange(healthSpecFor(key)),
         })
       ) - 1
     : null;
-  const info = tipIdx != null ? `<span class="chart-info" draggable="false" data-tip="${tipIdx}" data-tip-key="${esc(key)}">i</span>` : "";
+  const hasOv = overrideScopeForKeys(uniqueKeys);
+  const info =
+    tipIdx != null
+      ? `<span class="chart-info${hasOv ? " has-override" : ""}" draggable="false" data-tip="${tipIdx}" data-tip-key="${esc(key)}">i</span>`
+      : "";
   card.innerHTML =
     `<div class="chart-head" draggable="true"><div class="chart-title" title="${esc(title)}">${esc(label)}</div>${info}<span class="chart-badge"></span><div class="chart-last"></div></div>` +
     `<div class="chart-legend"></div>` +
@@ -2715,7 +3537,10 @@ function renderPanelCard(grid, panel, lazy = false) {
     persistPaneOrder(card.parentElement);
     dragCard = null;
   });
-  const entry = { card, u: null, series, label, tipLabel, key, uniqueKeys, described, tipIdx };
+  const entry = {
+    card, u: null, series, label, tipLabel, title, panel, multiGradNorm,
+    key, worstKey: key, uniqueKeys, described, tipIdx,
+  };
   state.metrics.charts.push(entry);
   if (!series.length) {
     const empty = document.createElement("div");
@@ -2868,14 +3693,19 @@ function updateChart(entry) {
       }
     }
     if (!skipHealth && !seenRangeKeys.has(m.key) && (!primaryRun || m.run === primaryRun)) {
-      const spec = healthSpecFor(m.key);
-      if (spec) {
-        seenRangeKeys.add(m.key);
-        const r = formatHealthRange(spec);
-        if (r) rangeParts.push(metas.length > 1 ? `${m.shortLabel}: ${r}` : r);
+      seenRangeKeys.add(m.key);
+      if (isHealthDisabled(m.key)) {
+        rangeParts.push(metas.length > 1 ? `${m.shortLabel}: 已静音（关闭告警）` : "已静音（关闭告警）");
+      } else {
+        const spec = healthSpecFor(m.key);
+        if (spec) {
+          const r = formatHealthRange(spec);
+          if (r) rangeParts.push(metas.length > 1 ? `${m.shortLabel}: ${r}` : r);
+        }
       }
     }
   });
+  entry.worstKey = worstInfo?.m?.key ?? entry.key;
 
   // Update single-series header latest value (hidden automatically when .has-legend is set)
   const primaryPt = latestPoint(entry.series[0]?.points);
@@ -2952,7 +3782,7 @@ function updateChart(entry) {
       action: entry.described.action,
       allKeys: entry.uniqueKeys,
     });
-    if (pinnedTip && pinnedTip.idx === entry.tipIdx) {
+    if (pinnedTip && pinnedTip.idx === entry.tipIdx && !pinnedTip.editing) {
       const tipBody = $("#swarm-tip .tip-body");
       if (tipBody) tipBody.innerHTML = paneTips[entry.tipIdx];
     }
@@ -8444,7 +9274,8 @@ window.addEventListener("hashchange", () => {
   hadHashRun = !!params.get("run");
   setActive("#tabs", "tab", state.tab);
   document.querySelectorAll("main > section").forEach((s) => (s.hidden = s.id !== `tab-${state.tab}`));
-  await loadRuns();
+  wireOverridesModal();
+  await Promise.all([loadRuns(), loadOverrides()]);
   const wanted = params.get("run");
   const run = state.runs.find((r) => r.name === wanted)?.name ?? state.runs[0]?.name;
   if (run) await selectRun(run);

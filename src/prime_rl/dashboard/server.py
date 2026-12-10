@@ -55,6 +55,10 @@ MAX_LOG_CHUNK = 2_000_000
 app = FastAPI()
 app.add_middleware(GZipMiddleware, minimum_size=1000, compresslevel=1)
 output_dirs: list[Path] = [default_output_dir()]
+read_only: bool = False
+OVERRIDES_FILENAME = ".dashboard_overrides.json"
+MAX_OVERRIDES_BYTES = 2 * 1024 * 1024
+_overrides_lock = threading.Lock()
 
 # run id -> run dir, rebuilt on every /api/runs poll; ids are the run name,
 # qualified with the output dir's basename when two dirs hold the same name
@@ -2315,6 +2319,148 @@ def get_episode_timeline(run: str, line: int) -> dict:
     return project_episode_timeline(read_episode_at(require_stream(run_dir), line, episode_at(run_dir, line)))
 
 
+# -------------------------------------------------------------------------- overrides
+
+_GUIDE_FIELDS = ("label", "plain", "terms", "formula", "trend", "caveat", "action")
+
+
+def _overrides_path() -> Path:
+    dirs = output_dirs or tracked_dirs()
+    base = dirs[0] if dirs else default_output_dir()
+    return Path(base).expanduser().resolve() / OVERRIDES_FILENAME
+
+
+def _finite_float(val) -> float | None:
+    if val is None or isinstance(val, bool):
+        return None
+    try:
+        f = float(val)
+    except (TypeError, ValueError):
+        return None
+    return f if math.isfinite(f) else None
+
+
+def _sanitize_health_entry(raw) -> dict | None:
+    if not isinstance(raw, dict):
+        return None
+    if raw.get("disabled") is True:
+        return {"disabled": True}
+    out: dict = {}
+    direction = raw.get("dir")
+    if direction in ("high", "low", "band"):
+        out["dir"] = direction
+    mode = raw.get("mode")
+    if mode in ("trend", "spike"):
+        out["mode"] = mode
+    ideal = _finite_float(raw.get("ideal"))
+    if ideal is not None:
+        out["ideal"] = ideal
+    if direction == "band":
+        for field in ("warn", "bad"):
+            pair = raw.get(field)
+            if isinstance(pair, (list, tuple)) and len(pair) == 2:
+                lo, hi = _finite_float(pair[0]), _finite_float(pair[1])
+                if lo is not None and hi is not None and lo < hi:
+                    out[field] = [lo, hi]
+    else:
+        for field in ("warn", "bad"):
+            num = _finite_float(raw.get(field))
+            if num is not None:
+                out[field] = num
+    return out if out else None
+
+
+def _sanitize_guide_entry(raw) -> dict | None:
+    if not isinstance(raw, dict):
+        return None
+    out: dict = {}
+    for field in _GUIDE_FIELDS:
+        if field in raw and isinstance(raw[field], str):
+            out[field] = raw[field]
+    return out if out else None
+
+
+def _sanitize_scope(raw) -> dict:
+    if not isinstance(raw, dict):
+        return {"health": {}, "guide": {}}
+    health_out: dict = {}
+    if isinstance(raw.get("health"), dict):
+        for k, v in raw["health"].items():
+            if isinstance(k, str) and k.strip():
+                clean = _sanitize_health_entry(v)
+                if clean is not None:
+                    health_out[k.strip()] = clean
+    guide_out: dict = {}
+    if isinstance(raw.get("guide"), dict):
+        for k, v in raw["guide"].items():
+            if isinstance(k, str) and k.strip():
+                clean = _sanitize_guide_entry(v)
+                if clean is not None:
+                    guide_out[k.strip()] = clean
+    return {"health": health_out, "guide": guide_out}
+
+
+def _sanitize_overrides(raw) -> dict:
+    if not isinstance(raw, dict):
+        return {"version": 1, "global": {"health": {}, "guide": {}}, "runs": {}}
+    global_scope = _sanitize_scope(raw.get("global"))
+    runs_out: dict = {}
+    if isinstance(raw.get("runs"), dict):
+        for run_name, scope_raw in raw["runs"].items():
+            if isinstance(run_name, str) and run_name.strip():
+                scope = _sanitize_scope(scope_raw)
+                if scope["health"] or scope["guide"]:
+                    runs_out[run_name.strip()] = scope
+    return {"version": 1, "global": global_scope, "runs": runs_out}
+
+
+def _read_overrides() -> dict:
+    path = _overrides_path()
+    try:
+        if not path.is_file():
+            return _sanitize_overrides({})
+        raw = orjson.loads(path.read_bytes())
+        return _sanitize_overrides(raw)
+    except Exception as exc:
+        logger.warning("Failed to read overrides from %s: %s", path, exc)
+        return _sanitize_overrides({})
+
+
+def _write_overrides(data: dict) -> dict:
+    cleaned = _sanitize_overrides(data)
+    payload = orjson.dumps(cleaned, option=orjson.OPT_INDENT_2 | orjson.OPT_SORT_KEYS)
+    if len(payload) > MAX_OVERRIDES_BYTES:
+        raise HTTPException(413, "overrides payload too large")
+    path = _overrides_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(f".{path.name}.tmp.{os.getpid()}.{threading.get_ident()}")
+    try:
+        tmp.write_bytes(payload)
+        os.replace(tmp, path)
+    finally:
+        tmp.unlink(missing_ok=True)
+    return cleaned
+
+
+@app.get("/api/overrides")
+def get_overrides() -> dict:
+    with _overrides_lock:
+        data = _read_overrides()
+    return {"read_only": read_only, "path": str(_overrides_path()), "overrides": data}
+
+
+@app.put("/api/overrides")
+def put_overrides(body: dict) -> dict:
+    if read_only:
+        raise HTTPException(403, "dashboard is running in read-only mode")
+    if not isinstance(body, dict):
+        raise HTTPException(400, "invalid overrides payload")
+    payload = body.get("overrides") if isinstance(body.get("overrides"), dict) else body
+    with _overrides_lock:
+        saved = _write_overrides(payload)
+    return {"ok": True, "read_only": read_only, "path": str(_overrides_path()), "overrides": saved}
+
+
 # -------------------------------------------------------------------------- static
 
 app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
@@ -2397,7 +2543,7 @@ def release_daemon() -> None:
 
 
 def main() -> None:
-    global output_dirs, isolated, _view_url
+    global output_dirs, isolated, read_only, _view_url
     parser = argparse.ArgumentParser(description="prime-rl run dashboard")
     parser.add_argument("output_dirs", nargs="*", default=[default_output_dir()], type=Path, metavar="output_dir")
     parser.add_argument("--port", type=int, default=7788)
@@ -2408,8 +2554,14 @@ def main() -> None:
         help="serve only the given dirs: don't join the per-user registry, don't remember "
         "these dirs, and don't claim discovery (launchers will ignore this instance)",
     )
+    parser.add_argument(
+        "--read-only",
+        action="store_true",
+        help="disable editing/saving dashboard threshold and metric guide overrides",
+    )
     args = parser.parse_args()
     isolated = args.isolated
+    read_only = args.read_only
     output_dirs = [d for d in args.output_dirs if d.is_dir()]
     for missing in set(args.output_dirs) - set(output_dirs):
         print(f"warning: output dir {missing} does not exist", file=sys.stderr)
