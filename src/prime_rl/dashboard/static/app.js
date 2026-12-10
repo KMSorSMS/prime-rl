@@ -3513,6 +3513,85 @@ function makeChart(el, layout, width, timeAxis = false, entry = null) {
    mode renders hundreds of panels. */
 let lazyObserver = null;
 
+/* Human-readable Y-axis physical quantity & unit for every metric card. */
+const Y_AXIS_UNITS = [
+  [/^entropy\/fork_ratio$/, "比值 (fork20 / bot80)"],
+  [/^(?:entropy\/|optim\/entropy$)/, "香农熵 (nats)"],
+  [/^optim\/entropy_cov$/, "协方差 Cov(log π, A)"],
+  [/^kl_ent_ratio\//, "KL / 熵 比值"],
+  [/^(?:mismatch_kl\/|optim\/kl_|kl_policy_base)/, "KL 散度 (nats)"],
+  [/^is\/token_mult_prob_error$/, "概率倍数 (×)"],
+  [/^is\/log_ratio_abs_/, "|Δlog p| (nats)"],
+  [/^is\/log_ratio_/, "Δlog p (nats)"],
+  [/^is\/ess_ratio$/, "有效样本比 (0–1)"],
+  [/^is\/kl_k3_over_k2$/, "偏态比 (k3 / k2)"],
+  [/^is\/ppl_ratio$/, "困惑度比 (×)"],
+  [/^is\/chi2_/, "卡方散度 χ²"],
+  [/^is\/veto_seq_frac$/, "拦截占比 (0–1)"],
+  [/^is\/ratio_/, "IS 权重比 (p_tr / p_smpl)"],
+  [/^optim\/(?:sample|train)_nll$/, "负对数似然 NLL (nats)"],
+  [/^optim\/(?:seq_)?clip(?:_high|_low)?frac$/, "裁剪占比 (0–1)"],
+  [/^optim\/grad_clipped_frac$/, "截断步占比 (0–1)"],
+  [/^optim\/grad_norm/, "梯度 L2 范数"],
+  [/^optim\/param_norm$/, "权重 L2 范数"],
+  [/^optim\/update_to_weight_ratio$/, "相对更新步幅 (‖Δθ‖ / ‖θ‖)"],
+  [/^optim\/lr$/, "学习率 (LR)"],
+  [/^optim\/logit_max_abs$/, "最大 |logit|"],
+  [/^optim\/z_loss$/, "Z-loss (logit²)"],
+  [/^optim\/adam_g2v_ratio$/, "梯度/二阶矩比 (g² / v)"],
+  [/^optim\/adam_rms_update$/, "Adam RMS 步长"],
+  [/^optim\/adam_eps_dom_frac$/, "ε 主导占比 (0–1)"],
+  [/^optim\/lora_b_over_a_norm_ratio$/, "范数比 (‖B‖ / ‖A‖)"],
+  [/^optim\/lora_effective_rank_util$/, "有效秩利用率 (0–1)"],
+  [/^optim\/lora_stable_rank$/, "稳定秩 (rank)"],
+  [/^loss\//, "损失值 (Loss)"],
+  [/^adv\/frac_/, "Token 占比 (0–1)"],
+  [/^adv\//, "优势值 (Advantage)"],
+  [/^batch\/active_action_token_frac$/, "有效 Token 占比 (0–1)"],
+  [/^batch\/.*tokens/, "Token 数"],
+  [/^repro\/group_unique_response_frac$/, "组内唯一占比 (0–1)"],
+  [/^repro\/.*exact_match_frac$/, "0-ULP 一致率 (0–1)"],
+  [/^env\/all\/len_wrong_over_correct$/, "长度比 (错题 / 对题)"],
+  [/^env\/all\/by_group\/frac_/, "题目组占比 (0–1)"],
+  [/^env\/all\/has_boxed$/, "格式合规率 (0–1)"],
+  [/^env\/all\/frac_truncated$|\/is_truncated\/mean$/, "截断率 (0–1)"],
+  [/^env\/all\/repeat_8gram_frac$/, "复读占比 (0–1)"],
+  [/^env\/all\/idle_turn_frac$/, "空转轮占比 (0–1)"],
+  [/^env\/all\/loss_mask_ratio$/, "训练 Token 占比 (0–1)"],
+  [/^env\/all\/ac_tokens/, "回复长度 (tokens)"],
+  [/^time\/sampling_straggler_ratio$/, "拖尾比 (max / mean)"],
+  [/^time\//, "耗时 (秒 s)"],
+  [/^perf\/(?:.*tokens_per_sec|throughput)/, "吞吐 (tok/s)"],
+  [/^perf\/mfu$/, "算力利用率 (%)"],
+  [/^staleness\/stale_drop_rate$|^trainer\/idle_ratio$/, "占比 (0–1)"],
+  [/^staleness\//, "版本滞后 (steps)"],
+  [/\/reward\/|^reward/, "奖励分 (Reward)"],
+  [/\/num_turns\//, "对话轮数 (turns)"],
+  [/\/num_branches\//, "分支数"],
+  [/\/(?:has_error|is_timeout)\//, "占比 (0–1)"],
+  [/\/avg@\d+|\/pass@\d+/, "通过率 (0–1)"],
+  [/tokens_per_sec|throughput/, "吞吐 (tok/s)"],
+  [/tokens|_len\b|length/, "长度 (tokens)"],
+  [/(?:^|\/|_)frac(?:$|\/|_)|_rate$|_ratio$/, "比率 / 占比"],
+  [/_sec$|_time$/, "耗时 (秒 s)"],
+  [/norm/, "L2 范数"],
+  [/entropy/, "熵 (nats)"],
+  [/kl/, "KL (nats)"],
+  [/loss/, "损失值 (Loss)"],
+  [/count|num_/, "数量"],
+];
+
+function yAxisUnitFor(keys) {
+  const list = Array.isArray(keys) ? keys : [keys];
+  for (const k of list) {
+    if (!k) continue;
+    for (const [re, unit] of Y_AXIS_UNITS) {
+      if (re.test(k)) return unit;
+    }
+  }
+  return "数值";
+}
+
 function mountChart(entry) {
   if (entry.u) return;
   const plotEl = document.createElement("div");
@@ -3584,9 +3663,11 @@ function renderPanelCard(grid, panel, lazy = false) {
     tipIdx != null
       ? `<span class="chart-info${hasOv ? " has-override" : ""}" draggable="false" data-tip="${tipIdx}" data-tip-key="${esc(key)}">i</span>`
       : "";
+  const yUnit = yAxisUnitFor(uniqueKeys);
   card.innerHTML =
     `<div class="chart-head" draggable="true"><div class="chart-title" title="${esc(title)}">${esc(label)}</div>${info}<span class="chart-badge"></span><div class="chart-last"></div></div>` +
     `<div class="chart-legend"></div>` +
+    `<div class="chart-yunit" title="纵坐标含义与单位">Y: ${esc(yUnit)}</div>` +
     `<div class="rz rz-e" data-rz="x"></div><div class="rz rz-s" data-rz="y"></div>` +
     `<div class="rz rz-se" data-rz="xy" title="drag to resize all panes"></div>`;
   grid.appendChild(card);
@@ -3804,19 +3885,91 @@ function updateChart(entry) {
     }
   }
 
-  // Refresh live sliding-window status + 3-row breakdown (当前 / 近N步 / 全程最差) inside the (i) tooltip
+  // Refresh live sliding-window status + per-series breakdown inside the (i) tooltip
   if (entry.tipIdx != null && entry.described) {
+    const primaryMetas = metas.filter((m) => !primaryRun || m.run === primaryRun);
+    const sevIconText = (s) => (s === "bad" ? "✕ 告警" : s === "warn" ? "▲ 警惕" : "✓ 正常");
+    const sevClass = (s) => (s === "bad" ? "health-bad" : s === "warn" ? "health-warn" : "health-ok");
     let statusHtml = "";
-    if (worstInfo) {
+
+    if (primaryMetas.length > 1) {
+      const latestStep = worstInfo?.report?.latest?.step ?? primaryPt?.step;
+      if (worstInfo) {
+        const rep = worstInfo.report;
+        const icon = sevIconText(worstSev);
+        const cls = sevClass(worstSev);
+        const reason = worstSev === "ok" ? "" : ` · 主因 ${worstInfo.m.shortLabel}`;
+        const basis = rep.totalN > 1 ? `（${rep.winLabel}判定）` : "";
+        statusHtml = `<div class="tip-status ${cls}"><span>${icon}${esc(reason)}${esc(basis)}</span><span>step ${esc(latestStep ?? "—")}</span></div>`;
+      } else if (primaryPt) {
+        statusHtml = `<div class="tip-status"><span>当前各曲线值</span><span>step ${esc(primaryPt.step)}</span></div>`;
+      }
+
+      const itemsHtml = primaryMetas
+        .map((m) => {
+          const skipHealth = isForkPanel && m.key === "entropy/all/mean";
+          const report = !skipHealth ? evalSeriesHealth(m.key, m.s?.points) : null;
+          const swStyle = m.dashed ? `border-color:${m.color}` : `background:${m.color}`;
+          const swHtml = `<span class="cl-sw${m.dashed ? " dashed" : ""}" style="${swStyle}"></span>`;
+          if (report) {
+            const stCls = sevClass(report.sev);
+            const curCls = sevClass(report.latestSev);
+            let detail = `当前 <span class="${curCls}">${esc(fmtNum(report.latest.val))}</span>`;
+            if (report.totalN >= 2) {
+              const winTxt =
+                report.mode === "spike"
+                  ? `近${report.winN}步 P90=${fmtNum(report.winStat)}${report.winBad ? ` (${report.winBad}/${report.winN}告警)` : report.winWarn ? ` (${report.winWarn}/${report.winN}警惕)` : ""}`
+                  : `近${report.winN}步中位 ${fmtNum(report.winStat)}`;
+              const worstHits =
+                report.allBad > 0
+                  ? ` (${report.allBad}/${report.totalN}告警)`
+                  : report.allWarn > 0
+                    ? ` (${report.allWarn}/${report.totalN}警惕)`
+                    : "";
+              detail += ` · ${esc(winTxt)} · 最差 ${esc(fmtNum(report.worstPt.val))} @s${esc(report.worstPt.step)}${esc(worstHits)}`;
+            }
+            return (
+              `<div class="tip-series-item">` +
+              `<div class="tip-series-head"><span class="tip-series-name">${swHtml}${esc(m.shortLabel)}</span><span class="tip-series-state ${stCls}">${sevIconText(report.sev)}</span></div>` +
+              `<div class="tip-series-detail">${detail}</div>` +
+              `</div>`
+            );
+          }
+          const pts = m.s?.points;
+          const lp = latestPoint(pts);
+          const muted = !skipHealth && isHealthDisabled(m.key);
+          const tag = muted ? "已静音" : "仅参考";
+          let detail = lp ? `当前 ${esc(fmtNum(lp.val))}` : "暂无数据";
+          if (pts && pts.size >= 2) {
+            let mn = Infinity;
+            let mx = -Infinity;
+            for (const v of pts.values()) {
+              if (v != null && Number.isFinite(v)) {
+                if (v < mn) mn = v;
+                if (v > mx) mx = v;
+              }
+            }
+            if (Number.isFinite(mn) && Number.isFinite(mx)) {
+              detail += ` · 全程 ${esc(fmtNum(mn))} ~ ${esc(fmtNum(mx))}`;
+            }
+          }
+          return (
+            `<div class="tip-series-item">` +
+            `<div class="tip-series-head"><span class="tip-series-name">${swHtml}${esc(m.shortLabel)}</span><span class="tip-series-state health-ref">${tag}</span></div>` +
+            `<div class="tip-series-detail">${detail}</div>` +
+            `</div>`
+          );
+        })
+        .join("");
+      statusHtml += `<div class="tip-stats">${itemsHtml}</div>`;
+    } else if (worstInfo) {
       const rep = worstInfo.report;
-      const icon = worstSev === "bad" ? "✕ 告警" : worstSev === "warn" ? "▲ 警惕" : "✓ 正常";
-      const cls = worstSev === "bad" ? "health-bad" : worstSev === "warn" ? "health-warn" : "health-ok";
-      const who = metas.length > 1 ? `${worstInfo.m.shortLabel}` : "";
+      const icon = sevIconText(worstSev);
+      const cls = sevClass(worstSev);
       const basis = rep.totalN > 1 ? `（${rep.winLabel}判定）` : "";
-      const headRight = who ? `${who} · step ${rep.latest.step}` : `step ${rep.latest.step}`;
-      statusHtml = `<div class="tip-status ${cls}"><span>${icon}${esc(basis)}</span><span>${esc(headRight)}</span></div>`;
+      statusHtml = `<div class="tip-status ${cls}"><span>${icon}${esc(basis)}</span><span>step ${esc(rep.latest.step)}</span></div>`;
       if (rep.totalN >= 2) {
-        const curCls = rep.latestSev === "bad" ? "health-bad" : rep.latestSev === "warn" ? "health-warn" : "health-ok";
+        const curCls = sevClass(rep.latestSev);
         const winSummary =
           rep.mode === "spike"
             ? `${rep.winBad ? `${rep.winBad}/${rep.winN} 步告警` : rep.winWarn ? `${rep.winWarn}/${rep.winN} 步警惕` : `0/${rep.winN} 步超线`} · P90 = ${fmtNum(rep.winStat)}`
@@ -3831,13 +3984,13 @@ function updateChart(entry) {
         statusHtml +=
           `<div class="tip-stats">` +
           `<div class="tip-stat-row"><span>当前</span><span class="${curCls}">${esc(fmtNum(rep.latest.val))} @ step ${esc(rep.latest.step)}</span></div>` +
-          `<div class="tip-stat-row"><span>${esc(rep.mode === "spike" ? `近 ${rep.winN} 步` : `近 ${rep.winN} 步`)}</span><span class="${cls}">${esc(winSummary)}</span></div>` +
+          `<div class="tip-stat-row"><span>近 ${esc(rep.winN)} 步</span><span class="${cls}">${esc(winSummary)}</span></div>` +
           `<div class="tip-stat-row"><span>全程最差</span><span class="${worstCls}">${esc(fmtNum(rep.worstPt.val))} @ step ${esc(rep.worstPt.step)}${esc(worstHits)}</span></div>` +
           `</div>`;
       } else {
         statusHtml =
           `<div class="tip-status ${cls}"><span>${icon}</span>` +
-          `<span>${esc(who ? `${who} = ` : "")}${esc(fmtNum(rep.latest.val))} @ step ${esc(rep.latest.step)}</span></div>`;
+          `<span>${esc(fmtNum(rep.latest.val))} @ step ${esc(rep.latest.step)}</span></div>`;
       }
     } else if (primaryPt) {
       statusHtml =

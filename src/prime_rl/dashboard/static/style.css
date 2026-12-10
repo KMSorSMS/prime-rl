@@ -516,6 +516,43 @@ details.section[open] .sec-chev { transform: rotate(90deg); }
 #swarm-tip .tip-stat-row .health-ok { color: var(--positive); }
 #swarm-tip .tip-stat-row .health-warn { color: #ffd166; }
 #swarm-tip .tip-stat-row .health-bad { color: var(--negative); }
+#swarm-tip .tip-series-item {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 4px 0;
+}
+#swarm-tip .tip-series-item + .tip-series-item {
+  border-top: 1px solid var(--hairline-faint);
+}
+#swarm-tip .tip-series-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+#swarm-tip .tip-series-name {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  color: var(--grey-6);
+  font-weight: 600;
+}
+#swarm-tip .tip-series-state {
+  font-weight: 500;
+  white-space: nowrap;
+}
+#swarm-tip .tip-series-state.health-ok { color: var(--positive); }
+#swarm-tip .tip-series-state.health-warn { color: #ffd166; }
+#swarm-tip .tip-series-state.health-bad { color: var(--negative); }
+#swarm-tip .tip-series-state.health-ref { color: var(--grey-4); }
+#swarm-tip .tip-series-detail {
+  color: var(--grey-5);
+  font-size: 9.8px;
+  line-height: 1.45;
+  padding-left: 11px;
+  word-break: break-word;
+}
 #swarm-tip .tip-key { color: var(--grey-4); font-size: 10px; margin-top: 5px; padding-top: 4px; border-top: 1px solid var(--hairline); word-break: break-word; }
 #swarm-tip .tip-pinbar {
   display: flex;
@@ -694,6 +731,17 @@ details.section[open] .sec-chev { transform: rotate(90deg); }
 .cl-val.health-warn { color: #ffd166; }
 .cl-val.health-bad { color: var(--negative); }
 .cl-run-row { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 8px; width: 100%; }
+.chart-yunit {
+  font: 400 9.5px/1.25 var(--font-mono);
+  color: var(--grey-4);
+  letter-spacing: 0.01em;
+  margin: 1px 0 -2px;
+  padding-left: 2px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.chart-yunit:empty { display: none; }
 .cl-run-name { color: var(--grey-5); font-weight: 500; }
 .chart-plot { margin-top: auto; }
 .chart-empty {
