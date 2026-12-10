@@ -529,7 +529,14 @@ details.section[open] .sec-chev { transform: rotate(90deg); }
   color: var(--grey-4);
   user-select: none;
 }
-#swarm-tip .tip-pinbar-state { color: var(--accent); flex: 1; white-space: nowrap; }
+#swarm-tip .tip-drag-grip {
+  color: var(--grey-4);
+  font-size: 11px;
+  letter-spacing: -1px;
+  line-height: 1;
+  opacity: 0.75;
+}
+#swarm-tip .tip-pinbar-state { color: var(--accent); flex: 1; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 #swarm-tip .tip-pin-btn {
   background: transparent;
   border: 1px solid var(--grey-3);
@@ -569,13 +576,43 @@ details.section[open] .sec-chev { transform: rotate(90deg); }
   font-size: 11px;
 }
 #swarm-tip.pinned {
+  display: flex;
+  flex-direction: column;
+  padding: 0;
+  overflow: hidden;
+  max-height: min(82vh, calc(100vh - 16px));
   pointer-events: auto;
   user-select: text;
   -webkit-user-select: text;
   cursor: text;
   border-color: var(--accent);
 }
+#swarm-tip.pinned[hidden] {
+  display: none;
+}
+#swarm-tip.pinned .tip-pinbar {
+  margin: 0;
+  padding: 6px 10px;
+  flex-shrink: 0;
+  cursor: grab;
+}
+#swarm-tip.pinned .tip-pinbar:hover .tip-drag-grip {
+  color: var(--grey-6);
+  opacity: 1;
+}
+#swarm-tip.pinned.dragging {
+  user-select: none;
+  -webkit-user-select: none;
+}
+#swarm-tip.pinned.dragging .tip-pinbar {
+  cursor: grabbing;
+}
 #swarm-tip.pinned .tip-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 8px 10px 10px;
   user-select: text;
   -webkit-user-select: text;
 }
@@ -1997,8 +2034,17 @@ details.entry.hl-entry, .tool-result.hl-entry { border-color: rgba(182, 255, 60,
 #swarm-tip.editing {
   width: min(500px, calc(100vw - 16px));
   max-width: min(520px, calc(100vw - 16px));
-  max-height: 84vh;
+  max-height: min(86vh, calc(100vh - 16px));
   cursor: default;
+}
+#swarm-tip.editing .ov-actions {
+  position: sticky;
+  bottom: -10px;
+  margin: 4px -10px -10px;
+  padding: 8px 10px;
+  background: var(--grey-2);
+  border-top: 1px solid var(--hairline);
+  z-index: 2;
 }
 #swarm-tip .tip-ov-badge {
   font-size: 9.5px;

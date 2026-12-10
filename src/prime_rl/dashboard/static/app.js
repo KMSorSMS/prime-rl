@@ -1426,8 +1426,25 @@ function renderEvalEnv(body, env, filter) {
   return { done: all.length, live: live.length };
 }
 
-let pinnedTip = null; // { key, idx, editing, anchorEl }
+let pinnedTip = null; // { key, idx, editing, dragged, anchorEl }
 let tipPointerDownInside = false;
+let tipDrag = null; // { startX, startY, origLeft, origTop }
+
+function clampTipToViewport() {
+  const tip = $("#swarm-tip");
+  if (!tip || tip.hidden) return;
+  const pad = 8;
+  const w = tip.offsetWidth;
+  const h = tip.offsetHeight;
+  let left = parseFloat(tip.style.left);
+  let top = parseFloat(tip.style.top);
+  if (!Number.isFinite(left)) left = pad;
+  if (!Number.isFinite(top)) top = pad;
+  left = Math.max(pad, Math.min(left, window.innerWidth - w - pad));
+  top = Math.max(pad, Math.min(top, window.innerHeight - h - pad));
+  tip.style.left = `${left}px`;
+  tip.style.top = `${top}px`;
+}
 
 function positionTipAt(clientX, clientY, anchorRect = null) {
   const tip = $("#swarm-tip");
@@ -1440,14 +1457,26 @@ function positionTipAt(clientX, clientY, anchorRect = null) {
   let top;
   if (anchorRect) {
     top = anchorRect.bottom + 6;
-    if (top + h + pad > window.innerHeight) top = Math.max(pad, anchorRect.top - h - 6);
+    if (top + h + pad > window.innerHeight) {
+      const above = anchorRect.top - h - 6;
+      top = above >= pad ? above : Math.max(pad, window.innerHeight - h - pad);
+    }
   } else {
     top = clientY + h + 18 > window.innerHeight ? clientY - h - 10 : clientY + 14;
-    top = Math.max(pad, top);
+    top = Math.max(pad, Math.min(top, window.innerHeight - h - pad));
   }
   tip.style.left = `${left}px`;
   tip.style.top = `${top}px`;
 }
+
+if (typeof ResizeObserver !== "undefined") {
+  new ResizeObserver(() => {
+    if (pinnedTip && !$("#swarm-tip").hidden) clampTipToViewport();
+  }).observe($("#swarm-tip"));
+}
+window.addEventListener("resize", () => {
+  if (pinnedTip && !$("#swarm-tip").hidden) clampTipToViewport();
+});
 
 function chartEntryForTipIdx(idx) {
   return state.metrics.charts.find((e) => e.tipIdx === idx) ?? null;
@@ -1467,9 +1496,10 @@ function renderPinnedTipHtml(rawHtml, pinInfo = null) {
   const editBtn = canEdit
     ? `<button type="button" class="tip-pin-btn ov-edit-btn" title="自定义阈值与文案">编辑</button>`
     : "";
-  const stateLabel = pinInfo?.editing ? "编辑自定义阈值与文案" : "已固定 · 可划选复制";
+  const stateLabel = pinInfo?.editing ? "编辑阈值与文案 · 可拖动" : "已固定 · 可拖动 / 划选复制";
   return (
-    `<div class="tip-pinbar">` +
+    `<div class="tip-pinbar" title="按住此处可拖动窗口">` +
+    `<span class="tip-drag-grip" aria-hidden="true">⋮⋮</span>` +
     `<span class="tip-pinbar-state">${stateLabel}</span>` +
     ovPill +
     (pinInfo?.editing ? "" : editBtn + `<button type="button" class="tip-pin-btn tip-copy-btn">复制</button>`) +
@@ -1489,8 +1519,9 @@ function syncPinnedBadge() {
 function closePinnedTip() {
   if (!pinnedTip) return;
   pinnedTip = null;
+  tipDrag = null;
   const tip = $("#swarm-tip");
-  tip.classList.remove("pinned", "editing");
+  tip.classList.remove("pinned", "editing", "dragging");
   tip.hidden = true;
   syncPinnedBadge();
 }
@@ -1504,10 +1535,10 @@ function openPinnedTip(infoEl) {
     closePinnedTip();
     return;
   }
-  pinnedTip = { key, idx, editing: false, anchorEl: infoEl };
+  pinnedTip = { key, idx, editing: false, dragged: false, anchorEl: infoEl };
   const tip = $("#swarm-tip");
   tip.innerHTML = renderPinnedTipHtml(rawHtml, pinnedTip);
-  tip.classList.remove("editing");
+  tip.classList.remove("editing", "dragging");
   tip.classList.add("pinned");
   tip.hidden = false;
   syncPinnedBadge();
@@ -1535,9 +1566,14 @@ function enterTipEditMode() {
     onSaved: () => exitTipEditMode(),
     onCancel: () => exitTipEditMode(),
   });
-  const rect = pinnedTip.anchorEl?.isConnected ? pinnedTip.anchorEl.getBoundingClientRect() : null;
-  if (rect) positionTipAt(rect.left, rect.bottom, rect);
-  else positionTipAt(window.innerWidth / 2 - 240, 80);
+  if (pinnedTip.dragged) {
+    clampTipToViewport();
+  } else {
+    const rect = pinnedTip.anchorEl?.isConnected ? pinnedTip.anchorEl.getBoundingClientRect() : null;
+    if (rect) positionTipAt(rect.left, rect.bottom, rect);
+    else positionTipAt(window.innerWidth / 2 - 250, 80);
+    clampTipToViewport();
+  }
 }
 
 function exitTipEditMode() {
@@ -1547,8 +1583,13 @@ function exitTipEditMode() {
   const tip = $("#swarm-tip");
   tip.classList.remove("editing");
   tip.innerHTML = renderPinnedTipHtml(rawHtml, pinnedTip);
-  const rect = pinnedTip.anchorEl?.isConnected ? pinnedTip.anchorEl.getBoundingClientRect() : null;
-  if (rect) positionTipAt(rect.left, rect.bottom, rect);
+  if (pinnedTip.dragged) {
+    clampTipToViewport();
+  } else {
+    const rect = pinnedTip.anchorEl?.isConnected ? pinnedTip.anchorEl.getBoundingClientRect() : null;
+    if (rect) positionTipAt(rect.left, rect.bottom, rect);
+    clampTipToViewport();
+  }
 }
 
 async function copyTipText(btn) {
@@ -1591,8 +1632,35 @@ async function copyTipText(btn) {
   }
 }
 
-$("#swarm-tip").addEventListener("mousedown", () => {
+$("#swarm-tip").addEventListener("mousedown", (e) => {
   tipPointerDownInside = true;
+  if (!pinnedTip || e.button !== 0) return;
+  const bar = e.target.closest(".tip-pinbar");
+  if (!bar || e.target.closest("button, select, input, a")) return;
+  const tip = $("#swarm-tip");
+  const rect = tip.getBoundingClientRect();
+  tipDrag = { startX: e.clientX, startY: e.clientY, origLeft: rect.left, origTop: rect.top };
+  tip.classList.add("dragging");
+  e.preventDefault();
+});
+
+document.addEventListener("mousemove", (e) => {
+  if (!tipDrag || !pinnedTip) return;
+  const tip = $("#swarm-tip");
+  const pad = 8;
+  const w = tip.offsetWidth;
+  const h = tip.offsetHeight;
+  const left = Math.max(pad, Math.min(tipDrag.origLeft + (e.clientX - tipDrag.startX), window.innerWidth - w - pad));
+  const top = Math.max(pad, Math.min(tipDrag.origTop + (e.clientY - tipDrag.startY), window.innerHeight - h - pad));
+  tip.style.left = `${left}px`;
+  tip.style.top = `${top}px`;
+  pinnedTip.dragged = true;
+});
+
+document.addEventListener("mouseup", () => {
+  if (!tipDrag) return;
+  tipDrag = null;
+  $("#swarm-tip").classList.remove("dragging");
 });
 
 $("#swarm-tip").addEventListener("click", (e) => {
