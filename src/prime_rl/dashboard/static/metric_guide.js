@@ -60,8 +60,8 @@
       plain: "平均而言，推理端和训练端对同一个词算出的概率“差了几倍”（无论谁大谁小都按 ≥ 1 的倍数算）。",
       formula: "mult_prob_error = mean(exp(min(|Δ_i|, 20)))\n                = mean(max(p_train/p_sample, p_sample/p_train))",
       trend: "理想紧贴 1.0（如 1.005 ~ 1.02，平均误差 < 2%）。",
-      caveat: "因含 exp(|Δ|)，全批 35 万词里只要出现 1 颗 |Δ| ≥ 20 的负尾离群词，均值就能被单点拉爆到 ~1385！遇到孤立毛刺先查 p99 和 ESS，别慌。",
-      action: "若连续多步 ≥ 1.05 且 p99 同步抬升，说明整体训推偏差过大，查权重同步或降 lr。",
+      caveat: "因含 exp(|Δ|)，全批 35 万词里只要出现 1 颗 |Δ| ≥ 20 的负尾离群词，均值就能被单点拉爆到 ~1385！遇到孤立毛刺先查相邻「log-prob gap tail」卡片的 p99（is/log_ratio_abs_p99）和「effective sample size」卡片（is/ess_ratio），别慌。",
+      action: "若连续多步 ≥ 1.05 且「log-prob gap tail」卡片的 p99 同步抬升，说明整体训推偏差过大，查权重同步或降 lr。",
     },
     "is/log_ratio_abs_max": {
       label: "log-prob gap tail",
@@ -69,7 +69,7 @@
       plain: "对比同一批回答在“推理采样”与“训练反传”时算出的用词概率差距。p99 看 99% 词的整体对齐度，max 专盯全批几十万词里偏差最极端的那 1 颗词。",
       formula: "Δ_i = ln p_train(a_i) − ln p_sample(a_i)（未截断）\nmax = max(|Δ_i|)，  p99 = quantile_0.99(|Δ_i|)\n倍数换算 = exp(|Δ|)：0.18≈1.2倍 · 0.3≈1.35倍 · 2.5≈12倍 · 5≈148倍",
       trend: "开 num_substeps ≥ 2 时，单步偶发 max 跳到 10~20+ 常来自单条轨迹里的 1 颗负尾词（p_train ≪ p_sample，比值≈0），会被 PPO 下界自动挡住；真正危险的是正尾（p_train ≫ p_sample）或 p99 整体抬高。",
-      caveat: "几十万词里单点负尾毛刺很常见：只要 p99 < 0.3 且 ESS > 0.7，偶发高 max 通常无碍。",
+      caveat: "几十万词里单点负尾毛刺很常见：只要本图 p99 < 0.3 且相邻「effective sample size」卡片（is/ess_ratio）> 0.7，偶发高 max 通常无碍。",
       action: "若 p99 ≥ 0.3 持续升高，或高 max 伴随 is/ratio_max 飙升：① 查权重同步与模板；② 开启 MIS（屏蔽异常句）/ TIS（封顶纠偏倍数）；③ 减小 lr 或 num_substeps。",
     },
     "is/log_ratio_abs_p99": { alias: "is/log_ratio_abs_max" },
@@ -88,7 +88,7 @@
       plain: "正负极端长尾方向探测器：小偏差时 k3 和 k2 几乎相等（比值≈1.0）；一旦出离群词，立刻告诉你“是正向爆了还是负向爆了”。",
       formula: "k3/k2 = mean(r_i − 1 − Δ_i) ÷ (0.5 × mean(Δ_i²) + 1e-8)\n• > 2.0：正尾重尾（训练概率 ≫ 推理概率，最危险）\n• < 0.5：负尾重尾（训练概率 ≪ 推理概率，常被 PPO 下界挡住）",
       trend: "健康运行紧贴 1.0（正常区间 0.5 ~ 2.0）。",
-      action: "持续 > 2.0 立刻联查 is/ratio_max 与 veto_seq_frac，并开启 MIS/TIS 防止梯度爆炸；偶发 < 0.5 且 ESS 正常通常无害。",
+      action: "持续 > 2.0 立刻联查「extreme-ratio seqs」卡片（is/veto_seq_frac）与 Metrics 页的 is/ratio_max，并开启 MIS/TIS 防止梯度爆炸；偶发 < 0.5 且「effective sample size」卡片（is/ess_ratio）正常通常无害。",
     },
     "is/ppl_ratio": {
       label: "PPL ratio (train/smpl)",
