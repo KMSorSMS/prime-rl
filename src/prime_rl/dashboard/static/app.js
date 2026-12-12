@@ -456,18 +456,30 @@ function rowsChartHere() {
 const COMMON_METRICS = ["effective/num_turns/mean", "effective/num_total_tokens/mean", "effective/num_branches/mean"];
 const COMMON_REGEXES = ["effective/[^/]+/is_truncated/mean", "all/[^/]+/is_timeout/mean", "all/[^/]+/has_error/mean"];
 const STABILITY_METRICS = ["optim/grad_norm", "entropy/all/mean", "mismatch_kl/all/mean", "kl_ent_ratio/mean"];
-const MISMATCH_IS_PANELS = [
+const REPRO_MISMATCH_IS_PANELS = [
+  ["repro/logprob_exact_match_frac", "repro/tim_substep0_exact_match_frac"],
+  ["repro/group_unique_response_frac"],
+  ["env/all/tito_session_mismatch_rate"],
   ["mismatch_kl/tim_substep0"],
   ["optim/kl_sample_train_v2"],
   ["is/token_mult_prob_error"],
   ["is/log_ratio_abs_max", "is/log_ratio_abs_p99"],
   ["is/ess_ratio"],
+  ["is/chi2_token", "is/chi2_seq"],
   ["is/kl_k3_over_k2"],
   ["is/ppl_ratio"],
-  ["is/chi2_token", "is/chi2_seq"],
   ["is/veto_seq_frac"],
   ["optim/kl_pre_post_v1", "optim/kl_pre_post_v2"],
   ["kl_policy_base", "kl_policy_base_k3"],
+];
+const ROLLOUT_GROUP_PANELS = [
+  ["env/all/by_group/frac_mixed", "env/all/by_group/frac_all_good", "env/all/by_group/frac_all_bad"],
+  ["env/all/ac_tokens_correct_mean", "env/all/ac_tokens_wrong_mean"],
+  ["env/all/len_wrong_over_correct"],
+  ["env/all/frac_truncated", "env/all/repeat_8gram_frac", "env/all/idle_turn_frac"],
+  ["env/all/loss_mask_ratio"],
+  ["env/all/wo_obs_response_length"],
+  ["env/all/has_boxed"],
 ];
 const POLICY_ENTROPY_PANELS = [
   ["loss/sum"],
@@ -493,18 +505,6 @@ const OPTIMIZER_WEIGHT_PANELS = [
   ["optim/adam_g2v_ratio", "optim/adam_rms_update", "optim/adam_eps_dom_frac"],
   ["optim/lora_b_over_a_norm_ratio"],
   ["optim/lora_effective_rank_util", "optim/lora_stable_rank"],
-];
-const REPRO_GROUP_PANELS = [
-  ["repro/group_unique_response_frac"],
-  ["repro/logprob_exact_match_frac", "repro/tim_substep0_exact_match_frac"],
-  ["env/all/by_group/frac_mixed", "env/all/by_group/frac_all_good", "env/all/by_group/frac_all_bad"],
-  ["env/all/has_boxed"],
-  ["env/all/ac_tokens_correct_mean", "env/all/ac_tokens_wrong_mean"],
-  ["env/all/len_wrong_over_correct"],
-  ["env/all/frac_truncated", "env/all/repeat_8gram_frac", "env/all/idle_turn_frac"],
-  ["env/all/loss_mask_ratio"],
-  ["env/all/wo_obs_response_length"],
-  ["env/all/tito_session_mismatch_rate"],
   ["routing/ep_imbalance", "routing/confidence"],
   ["max_vio/mean"],
 ];
@@ -1869,10 +1869,10 @@ function buildSections(meta) {
   if (evalEnvs.length) sections.push(...evalEnvs.map((e) => evalSection(`eval/${e}`, escRe(e), true, e)));
   else sections.push(evalSection("eval", ".*"));
   sections.push({ name: "stability", panels: STABILITY_METRICS.map((m) => ({ metric: m })) });
-  sections.push({ name: "mismatch & IS", panels: MISMATCH_IS_PANELS.map((metrics) => ({ metrics })) });
+  sections.push({ name: "reproducibility & mismatch / IS", panels: REPRO_MISMATCH_IS_PANELS.map((metrics) => ({ metrics })) });
+  sections.push({ name: "rollout & group quality", panels: ROLLOUT_GROUP_PANELS.map((metrics) => ({ metrics })) });
   sections.push({ name: "policy & entropy", panels: POLICY_ENTROPY_PANELS.map((metrics) => ({ metrics })) });
   sections.push({ name: "optimizer & weights", panels: OPTIMIZER_WEIGHT_PANELS.map((metrics) => ({ metrics })) });
-  sections.push({ name: "reproducibility & groups", panels: REPRO_GROUP_PANELS.map((metrics) => ({ metrics })) });
   sections.push({ name: "async & staleness", panels: ASYNC_STALENESS_PANELS.map((metrics) => ({ metrics })) });
   sections.push({ name: "inference", panels: INFERENCE_PANELS.map((metrics) => ({ metrics })) });
   sections.push({
@@ -1888,11 +1888,11 @@ function buildSections(meta) {
 let activeFilter = null;
 
 const SECTION_SUBTITLES = {
-  stability: "核心稳定性：梯度大小、策略随机度（熵）与训推概率偏移",
-  "mismatch & IS": "训推一致性（训练端 vs 推理端）、IS 重要性采样纠偏风险与策略漂移",
+  stability: "首屏 4 盏总警报灯：梯度大小、策略熵、训推总 KL 与信噪比",
+  "reproducibility & mismatch / IS": "确定性内核、采样种子与训推一致性（引擎对齐 → 均值 → 长尾 → IS 方差 → 策略漂移）",
+  "rollout & group quality": "GRPO 有效对比组占比、对错长度偏置、格式合规与截断/复读退化监测",
   "policy & entropy": "优势分布、有效梯度占比、思考探索活力与 PPO / GSPO 更新裁剪",
-  "optimizer & weights": "学习率、梯度裁剪、相对更新步幅、Logit 稳定性与 AdamW / LoRA 体检",
-  "reproducibility & groups": "采样多样性、GRPO 有效对比组占比、格式合规、长度偏置与截断/死循环",
+  "optimizer & weights": "学习率、梯度裁剪、相对更新步幅、Logit 稳定性与 AdamW / LoRA / MoE 体检",
   "async & staleness": "异步 RL 权重滞后（在途/排队陈旧度）、跨版本混杂与产销气泡",
   performance: "单步分段耗时（采样 vs 训练）、吞吐速度与最慢轨迹长尾拖累",
 };
