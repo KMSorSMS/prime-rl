@@ -75,10 +75,11 @@
     "is/log_ratio_abs_p99": { alias: "is/log_ratio_abs_max" },
     "is/ess_ratio": {
       label: "effective sample size",
-      terms: "ESS = Effective Sample Size（有效样本量）；ratio = 占总词数比例；is/ = 重要性采样",
-      plain: "做重要性采样纠偏时，这批数据里真正均匀贡献梯度的样本占比。类比 100 人投票：每人 1 票则 ESS=1.0；若 1 人独揽 99 票则 ESS≈0.01。",
-      formula: "ESS_ratio = (∑ r_i)² ÷ (N × ∑ r_i²) ∈ (0, 1]\n（r_i = exp(clamp(Δ_i, −20, 20))）",
+      terms: "ESS = Effective Sample Size（有效样本量，按 action token 粒度计算）；ratio = 占全部 action token 总数 N 的比例；is/ = 重要性采样",
+      plain: "在 token 粒度上衡量本步所有 action token 的纠偏权重 r_i 分布得均不均匀：所有词的 r_i 都接近 1.0 时，每个词平等贡献梯度，比值 ≈ 1.0；一旦有极少数词的 r_i 很大，分母里的 ∑ r_i² 会因平方被急剧撑爆、把比值压得很低，说明梯度被极少数大权重词垄断、真正有效参与估计的 token 很少。",
+      formula: "ESS_ratio = (∑ r_i)² ÷ (N × ∑ r_i²) ∈ (0, 1]\n• N = 本步参与算梯度的 action token 总数，r_i = p_train / p_sample = exp(clamp(Δ_i, −20, 20))\n• 例（N=4）：权重 [1, 1, 1, 1] → 1.00；权重 [100, 1, 1, 1] → 0.265（有效 token 仅约 1.06 个）",
       trend: "所有 r_i ≈ 1 时等于 1.0；同步 RL 健康值常 > 0.90（底线 > 0.70）。",
+      caveat: "负尾离群词（Δ_i ≪ 0）的 r_i ≈ 0，不会撑爆分母；只有正尾大权重词（Δ_i ≫ 0，r_i ≫ 1）才会把 ESS_ratio 拽低。",
       action: "跌破 0.5（尤其 ≤ 0.3）说明梯度被极少数大权重词垄断、方差极大，需降 lr、降异步滞后或开启 MIS/TIS 截断。",
     },
     "is/kl_k3_over_k2": {
@@ -753,8 +754,8 @@
     },
     "is/tim_substep0_ess_ratio": {
       label: "substep-0 ESS ratio",
-      terms: "TIM = 训推不一致；substep0 = 权重未更新的第 1 份数据；ESS = 有效样本占比",
-      plain: "纯粹在权重尚未更新的 substep 0 上算出的有效样本比例——完全剔除 PPO 更新干扰的引擎对齐体检。",
+      terms: "TIM = 训推不一致；substep0 = 权重未更新的第 1 份数据；ESS = token 粒度有效样本占比",
+      plain: "纯粹在权重尚未更新的 substep 0 上按 action token 粒度算出的有效样本比例——剔除 PPO 更新干扰后，检查是否有极少数词的 r_i 因引擎对齐问题暴涨并撑爆分母 ∑ r_i²。",
       formula: "ESS_0 / N_0 = (∑_{i∈s0} r_i)² ÷ (N_0 × ∑_{i∈s0} r_i²)",
       trend: "健康应紧贴 1.0（> 0.95）。",
       action: "若此值就跌破 0.8，说明纯推理/训练引擎数值已经严重对不上，必查同步或精度 Bug。",
