@@ -3201,26 +3201,147 @@ function fmtAxis(v) {
   return String(+v.toPrecision(2));
 }
 
-/* Prevent duplicate tick labels on narrow-range series (e.g. param_norm 3308.5..3308.8
-   or ppl_ratio 1.00..1.03) by adapting decimal precision to the tick spacing. */
-function fmtAxisTicks(vals) {
+function fmtSignedExp(v, sigDigits) {
+  const s = v.toExponential(sigDigits);
+  const [mant, exp] = s.split("e");
+  const cleanMant = mant.replace(/(\.\d*?)0+$/, "$1").replace(/\.$/, "");
+  const cleanExp = exp.replace(/^\+/, "");
+  return `${v > 0 ? "+" : ""}${cleanMant}e${cleanExp}`;
+}
+
+function fmtOffsetBase(base, p) {
+  const abs = Math.abs(base);
+  if (p < 0) {
+    const dec = -p;
+    if (dec <= 6 && abs < 1e9) {
+      return base.toFixed(dec).replace(/(\.\d*?)0+$/, "$1").replace(/\.$/, "");
+    }
+    const sig = Math.min(8, Math.max(2, Math.ceil(Math.log10(abs / 10 ** p))));
+    return fmtSignedExp(base, sig).replace(/^\+/, "");
+  }
+  if (abs >= 1e7) {
+    return base
+      .toExponential(4)
+      .replace(/(\.\d*?)0+(e)/, "$1$2")
+      .replace(/\.(e)/, "$1")
+      .replace(/e\+/, "e");
+  }
+  return String(Math.round(base));
+}
+
+function fmtTipVal(v, offset) {
+  if (!offset || v == null || Number.isNaN(v)) return fmtNum(v);
+  if (v === 0) return "0";
+  const abs = Math.abs(v);
+  if (abs >= 1e-4 && abs < 1e9) {
+    if (Number.isInteger(v)) return String(v);
+    const dec = Math.min(6, Math.max(1, offset.decimals + 1));
+    return v.toFixed(dec);
+  }
+  return v.toExponential(Math.min(6, Math.max(4, offset.decimals)));
+}
+
+/* Prevent duplicate tick labels on narrow-range series (e.g. param_norm 1718.4810..1718.4825
+   or ppl_ratio 1.00..1.03): first try compact fixed decimals within width budget; if truncation
+   would still collide, switch to Matplotlib-style offset notation (base shown in header, ticks
+   rendered as signed deltas like +0.0010, +0.0015, +0.0020). */
+function fmtAxisTicksWithOffset(vals) {
   const labels = vals.map(fmtAxis);
   const finite = vals.filter((v) => v != null && Number.isFinite(v));
-  if (finite.length < 2) return labels;
+  if (finite.length < 2) return { labels, offset: null };
   const nonEmpty = labels.filter((s) => s !== "");
-  if (new Set(nonEmpty).size === nonEmpty.length) return labels;
+  if (new Set(nonEmpty).size === nonEmpty.length) return { labels, offset: null };
+
   let minStep = Infinity;
   for (let i = 1; i < finite.length; i++) {
     const d = Math.abs(finite[i] - finite[i - 1]);
     if (d > 0 && d < minStep) minStep = d;
   }
-  if (!Number.isFinite(minStep) || minStep <= 0) return labels;
+  if (!Number.isFinite(minStep) || minStep <= 0) return { labels, offset: null };
+
   const maxAbs = Math.max(...finite.map(Math.abs));
-  if (maxAbs >= 1e5 || (maxAbs > 0 && maxAbs < 1e-3)) return labels;
-  const intDigits = maxAbs >= 1 ? Math.floor(Math.log10(maxAbs)) + 1 : 1;
-  const maxDecimalsForWidth = Math.max(0, 6 - intDigits);
-  const decimals = Math.max(0, Math.min(4, maxDecimalsForWidth, Math.ceil(-Math.log10(minStep))));
-  return vals.map((v) => (v == null ? "" : v === 0 ? "0" : v.toFixed(decimals)));
+  let neededDecimals = Math.max(0, Math.ceil(-Math.log10(minStep) - 1e-9));
+  const scaledStep = minStep * 10 ** neededDecimals;
+  if (Number.isFinite(scaledStep) && Math.abs(scaledStep - Math.round(scaledStep)) > 1e-4) {
+    neededDecimals += 1;
+  }
+
+  if (maxAbs < 1e5 && (maxAbs === 0 || maxAbs >= 1e-3)) {
+    const intDigits = maxAbs >= 1 ? Math.floor(Math.log10(maxAbs)) + 1 : 1;
+    const maxDecimalsForWidth = Math.max(0, 6 - intDigits);
+    if (neededDecimals <= Math.min(4, maxDecimalsForWidth)) {
+      const fixed = vals.map((v) => (v == null ? "" : v === 0 ? "0" : v.toFixed(neededDecimals)));
+      const nonEmptyFixed = fixed.filter((s) => s !== "");
+      if (new Set(nonEmptyFixed).size === nonEmptyFixed.length) {
+        return { labels: fixed, offset: null };
+      }
+    }
+  }
+
+  const vMin = Math.min(...finite);
+  const vMax = Math.max(...finite);
+  const span = vMax - vMin;
+  if (span <= 0) return { labels, offset: null };
+
+  const sameSign = (vMin >= 0 && vMax >= 0) || (vMin <= 0 && vMax <= 0);
+  if (sameSign) {
+    const p = Math.floor(Math.log10(span) + 1e-9) + 1;
+    const unit = 10 ** p;
+    const anchor = vMin >= 0 ? vMin : vMax;
+    const q = Math.trunc(Number((anchor / unit).toPrecision(12)));
+    const base = p < 0 ? q / 10 ** (-p) : q * unit;
+    if (base !== 0 && Number.isFinite(base)) {
+      const deltas = vals.map((v) => {
+        if (v == null || !Number.isFinite(v)) return null;
+        const d = v - base;
+        return Math.abs(d) < minStep * 1e-6 ? 0 : d;
+      });
+      const finiteDeltas = deltas.filter((d) => d != null);
+      const maxDeltaAbs = Math.max(...finiteDeltas.map(Math.abs));
+      let offsetLabels = null;
+      if (neededDecimals <= 4 && maxDeltaAbs < 1e4) {
+        const cand = deltas.map((d) => {
+          if (d == null) return "";
+          if (d === 0) return "0";
+          return `${d > 0 ? "+" : ""}${d.toFixed(neededDecimals)}`;
+        });
+        const ne = cand.filter((s) => s !== "");
+        if (new Set(ne).size === ne.length) offsetLabels = cand;
+      }
+      if (!offsetLabels) {
+        for (let sig = 1; sig <= 4; sig++) {
+          const cand = deltas.map((d) => (d == null ? "" : d === 0 ? "0" : fmtSignedExp(d, sig)));
+          const ne = cand.filter((s) => s !== "");
+          const accurate = finiteDeltas.every(
+            (d) => d === 0 || Math.abs(Number(d.toExponential(sig)) - d) <= minStep * 0.05
+          );
+          if (new Set(ne).size === ne.length && (accurate || sig === 4)) {
+            offsetLabels = cand;
+            break;
+          }
+        }
+      }
+      if (offsetLabels) {
+        return {
+          labels: offsetLabels,
+          offset: { base, baseStr: fmtOffsetBase(base, p), decimals: neededDecimals },
+        };
+      }
+    }
+  }
+
+  for (let sig = 2; sig <= 4; sig++) {
+    const cand = vals.map((v) =>
+      v == null ? "" : v === 0 ? "0" : fmtSignedExp(v, sig).replace(/^\+/, "")
+    );
+    const ne = cand.filter((s) => s !== "");
+    if (new Set(ne).size === ne.length) return { labels: cand, offset: null };
+  }
+  return { labels, offset: null };
+}
+
+function fmtAxisTicks(vals) {
+  return fmtAxisTicksWithOffset(vals).labels;
 }
 
 function fmtTickDur(secs) {
@@ -3300,7 +3421,7 @@ function tooltipPlugin(meta, timeAxis, axisLabel = "step") {
             `<div class="u-tip-row"><span class="sw${swatch ? "" : " sw-band"}" style="${
               swatch ? `background:${m.color}` : `border-color:${m.color}`
             }"></span>` +
-            `${label ? `<span class="u-tip-l">${esc(label)}</span>` : ""}<span class="u-tip-v">${fmtNum(value)}</span></div>`;
+            `${label ? `<span class="u-tip-l">${esc(label)}</span>` : ""}<span class="u-tip-v">${fmtTipVal(value, u.__yAxisOffset)}</span></div>`;
           if (lo != null && hi != null) {
             // banded: three lines, hi over mean over lo
             rows += row(false, m.hi.stat, hi);
@@ -3494,7 +3615,28 @@ function makeChart(el, layout, width, timeAxis = false, entry = null) {
           },
         },
       },
-      axes: [xAxis, { ...axis, size: 64, values: (u, vals) => fmtAxisTicks(vals) }],
+      axes: [
+        xAxis,
+        {
+          ...axis,
+          size: 64,
+          values: (u, vals) => {
+            const res = fmtAxisTicksWithOffset(vals);
+            u.__yAxisOffset = res.offset;
+            const offsetEl = entry?.card?.querySelector(".chart-yoffset");
+            if (offsetEl) {
+              const nextText = res.offset ? `基准 ${res.offset.baseStr}` : "";
+              if (offsetEl.textContent !== nextText) {
+                offsetEl.textContent = nextText;
+                offsetEl.title = res.offset
+                  ? `纵轴刻度为相对基准的差值：真实值 = ${res.offset.baseStr} + 纵轴刻度`
+                  : "";
+              }
+            }
+            return res.labels;
+          },
+        },
+      ],
       legend: { show: false },
       bands: layout.bands,
       plugins: [
@@ -3667,7 +3809,7 @@ function renderPanelCard(grid, panel, lazy = false) {
   card.innerHTML =
     `<div class="chart-head" draggable="true"><div class="chart-title" title="${esc(title)}">${esc(label)}</div>${info}<span class="chart-badge"></span><div class="chart-last"></div></div>` +
     `<div class="chart-legend"></div>` +
-    `<div class="chart-yunit" title="纵坐标含义与单位">Y: ${esc(yUnit)}</div>` +
+    `<div class="chart-yunit" title="纵坐标含义与单位"><span class="chart-yunit-text">Y: ${esc(yUnit)}</span><span class="chart-yoffset"></span></div>` +
     `<div class="rz rz-e" data-rz="x"></div><div class="rz rz-s" data-rz="y"></div>` +
     `<div class="rz rz-se" data-rz="xy" title="drag to resize all panes"></div>`;
   grid.appendChild(card);

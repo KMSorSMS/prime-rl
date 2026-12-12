@@ -732,15 +732,34 @@ details.section[open] .sec-chev { transform: rotate(90deg); }
 .cl-val.health-bad { color: var(--negative); }
 .cl-run-row { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 8px; width: 100%; }
 .chart-yunit {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 6px;
   font: 400 9.5px/1.25 var(--font-mono);
   color: var(--grey-4);
   letter-spacing: 0.01em;
   margin: 1px 0 -2px;
   padding-left: 2px;
+}
+.chart-yunit-text {
+  min-width: 0;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
 }
+.chart-yoffset {
+  flex-shrink: 0;
+  white-space: nowrap;
+  color: var(--accent);
+  background: rgba(182, 255, 60, 0.10);
+  border: 1px solid rgba(182, 255, 60, 0.28);
+  padding: 0 4px;
+  font-size: 9px;
+  line-height: 1.35;
+  cursor: help;
+}
+.chart-yoffset:empty { display: none; }
 .chart-yunit:empty { display: none; }
 .cl-run-name { color: var(--grey-5); font-weight: 500; }
 .chart-plot { margin-top: auto; }
