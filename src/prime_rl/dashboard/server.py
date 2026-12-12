@@ -673,13 +673,27 @@ def _augment_tinker_metric_row(row: dict, scope: str) -> dict:
         if isinstance(val, (int, float)):
             row.setdefault(scoped_k, val)
     entropy = row.get("optim/entropy")
-    if isinstance(entropy, (int, float)):
+    sample_nll = row.get("optim/sample_nll")
+    is_sample_nll_fallback = (
+        isinstance(entropy, (int, float))
+        and isinstance(sample_nll, (int, float))
+        and math.isclose(entropy, sample_nll, rel_tol=1e-9, abs_tol=1e-12)
+    )
+    if isinstance(entropy, (int, float)) and not is_sample_nll_fallback:
         row.setdefault("entropy/all/mean", entropy)
-    mismatch_kl = row.get("optim/kl_sample_train_v1")
+    if "mismatch_kl/all/mean" not in row:
+        # Never alias signed optim/kl_sample_train_v1 into mismatch_kl/all/mean;
+        # fall back only to non-negative quadratic KL (v2) on legacy rows.
+        legacy_kl_v2 = row.get("optim/kl_sample_train_v2")
+        if isinstance(legacy_kl_v2, (int, float)):
+            row["mismatch_kl/all/mean"] = legacy_kl_v2
+    mismatch_kl = row.get("mismatch_kl/all/mean")
     if isinstance(mismatch_kl, (int, float)):
-        row.setdefault("mismatch_kl/all/mean", mismatch_kl)
-        if isinstance(entropy, (int, float)) and entropy > 0:
-            row.setdefault("kl_ent_ratio/mean", mismatch_kl / entropy)
+        denom_entropy = row.get("entropy/all/mean")
+        if not isinstance(denom_entropy, (int, float)) or denom_entropy <= 0:
+            denom_entropy = entropy if isinstance(entropy, (int, float)) and entropy > 0 else None
+        if denom_entropy is not None:
+            row.setdefault("kl_ent_ratio/mean", mismatch_kl / denom_entropy)
     trunc = row.get("env/all/frac_truncated")
     if isinstance(trunc, (int, float)):
         row.setdefault(f"{scope}/effective/agent/is_truncated/mean", trunc)
@@ -687,6 +701,8 @@ def _augment_tinker_metric_row(row: dict, scope: str) -> dict:
     if isinstance(step_time, (int, float)):
         row.setdefault("time/step", step_time)
     train_step_time = row.get("time/do_train_step_and_get_sampling_client")
+    if not isinstance(train_step_time, (int, float)):
+        train_step_time = row.get("time/do_train_step_streaming_and_get_sampling_client")
     if isinstance(train_step_time, (int, float)):
         row.setdefault("time/train_step", train_step_time)
     active_tok = row.get("batch/active_action_tokens")
