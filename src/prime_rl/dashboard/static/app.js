@@ -3472,6 +3472,7 @@ function tooltipPlugin(meta, timeAxis, axisLabel = "step") {
         if (yPos == null) yPos = u.over.clientHeight / 2;
         let tx = xPos + 12;
         if (tx + tip.offsetWidth > u.over.clientWidth) tx = xPos - tip.offsetWidth - 12;
+        tx = Math.max(0, Math.min(Math.max(0, u.over.clientWidth - tip.offsetWidth), tx));
         const ty = Math.max(0, Math.min(u.over.clientHeight - tip.offsetHeight, yPos - tip.offsetHeight / 2));
         tip.style.transform = `translate(${Math.round(tx)}px, ${Math.round(ty)}px)`;
       },
@@ -3622,13 +3623,27 @@ function makeChart(el, layout, width, timeAxis = false, entry = null) {
               const hi = Math.max(x0 + 1, state.metrics.maxStep ?? x0 + 1);
               return [Math.min(0, x0), hi];
             }
+            if (min != null && max != null && min === max) return [min, min + 1];
             return [min, max];
           },
         },
         y: {
           range: (u, min, max) => {
+            if (min == null || max == null || !Number.isFinite(min) || !Number.isFinite(max)) return [0, 1];
             if (min === 0 && max === 0) return [0, 1];
-            return uPlot.rangeNum(min, max, 0.1, true);
+            const mag = Math.max(Math.abs(min), Math.abs(max));
+            // uPlot.rangeNum collapses ultra-narrow non-zero spans (rel ~ 1e-10..1e-7, e.g. adv/std ~ 1.0 ± 5e-8)
+            // to [c, c], making uPlot's numAxisSplits pick incr=1e-32 and spin forever (c + 1e-32 === c)
+            // until V8 OOM / Aw Snap Error code 5.
+            const minSafeSpan = Math.max(mag * 1e-9, 1e-24);
+            let [lo, hi] = uPlot.rangeNum(min, max, 0.1, true);
+            if (!Number.isFinite(lo) || !Number.isFinite(hi) || hi - lo < minSafeSpan) {
+              const center = (min + max) / 2;
+              const pad = Math.max(Math.abs(center) * 0.05, (max - min) * 2, 1e-12);
+              lo = center - pad;
+              hi = center + pad;
+            }
+            return [lo, hi];
           },
         },
       },
